@@ -1,24 +1,52 @@
 'use client';
 
 import { useState } from 'react';
-import { apiRequest } from '@/lib/api-client';
+import { ArrowLeftRight, LoaderCircle } from 'lucide-react';
+import { apiRequest, saveSession } from '@/lib/api-client';
+import { useRouter } from 'next/navigation';
 
-export function RiderModeSwitcher({ target }: { target: 'BIKER' | 'DISPATCH_RIDER' }) {
+export function RiderModeSwitcher({ target, compact = false }: { target: 'BIKER' | 'DISPATCH_RIDER'; compact?: boolean }) {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const label = `Switch to ${target === 'BIKER' ? 'Biker' : 'Dispatch Rider'} mode`;
+
   async function switchMode() {
-    const token = sessionStorage.getItem('deride_access_token');
-    if (!token) { window.location.assign('/login'); return; }
     setBusy(true); setMessage('');
     try {
-      const response = await apiRequest('/users/switch-rider-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: target }) });
+      const response = await apiRequest('/users/switch-rider-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: target }),
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || result.error || 'Mode switch failed');
-      sessionStorage.setItem('deride_access_token', result.access_token);
-      if (result.refresh_token) sessionStorage.setItem('deride_refresh_token', result.refresh_token);
-      window.location.assign(target === 'BIKER' ? '/biker/radar' : '/dispatch-rider/deliveries');
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Mode switch failed'); }
-    finally { setBusy(false); }
+      saveSession(result);
+      router.replace(target === 'BIKER' ? '/biker/radar' : '/dispatch-rider/deliveries');
+      router.refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Mode switch failed');
+    } finally {
+      setBusy(false);
+    }
   }
-  return <div><button type="button" onClick={switchMode} disabled={busy} style={{ minHeight: 48, padding: '0 16px', background: '#1A7D82', border: 0, borderRadius: 8, color: 'white', cursor: 'pointer' }}>{busy ? 'Switching…' : `Switch to ${target === 'BIKER' ? 'Biker' : 'Dispatch Rider'} mode`}</button>{message && <p role="status">{message}</p>}</div>;
+
+  if (compact) {
+    return (
+      <button type="button" className="icon-button mode-switch-compact" onClick={() => void switchMode()} disabled={busy} aria-label={label} title={label}>
+        {busy ? <LoaderCircle size={18} className="spin" /> : <ArrowLeftRight size={18} />}
+        {message && <span className="sr-only" role="alert">{message}</span>}
+      </button>
+    );
+  }
+
+  return (
+    <div className="rider-mode-switcher">
+      <button type="button" className="button-primary" onClick={() => void switchMode()} disabled={busy}>
+        {busy ? <LoaderCircle size={17} className="spin" /> : <ArrowLeftRight size={17} />}
+        {busy ? 'Switching…' : label}
+      </button>
+      {message && <p role="alert" className="inline-error">{message}</p>}
+    </div>
+  );
 }

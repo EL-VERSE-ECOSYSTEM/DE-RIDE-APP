@@ -2,24 +2,112 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Bike, BusFront, Check, CircleDot, LockKeyhole, MapPinned, Package, QrCode, ShieldCheck, Smartphone, Users, Wallet } from 'lucide-react';
+import { ArrowRight, Bike, BusFront, Check, CircleDot, LockKeyhole, MapPinned, Package, ShieldCheck, Smartphone, Users } from 'lucide-react';
 
 const roles = [
-  { title:'Passengers', icon:Users, link:'/login', description:'Pick your seat, see a transparent fare breakdown, and travel with an offline-ready ticket.', points:['Live seat map and clear checkout','Offline QR + DR-XX-XXXX-XX manual code','100% / 80% / 40% base-fare refund rules'], type:'passenger' },
-  { title:'Bus Drivers', icon:BusFront, link:'/login', description:'Keep your trip visible, manage boarding and update seat availability with confidence.', points:['Opt-in GPS with clear data and battery consent','Capacity and departure updates protected by a 120-second lock','Online and offline QR boarding scanner'], type:'driver' },
-  { title:'Bike Riders', icon:Bike, link:'/login', description:'Find nearby passenger requests around active parks, then switch to dispatch mode when eligible.', points:['Instant last-mile hail radar','One-tap switch to Dispatch Rider mode','Live status and trip support'], type:'biker' },
-  { title:'Dispatch Riders', icon:Package, link:'/dispatch-rider/deliveries', description:'Pick up parcels and complete deliveries with receiver verification at handoff.', points:['Pickup and delivery waybill feed','Receiver OTP or QR proof','Switch back to Biker mode when dual-verified'], type:'dispatch' },
-  { title:'Park Operators', icon:MapPinned, link:'/park-operator/terminal', description:'Coordinate terminal activity, onboard fleets and follow trip activity across your bays.', points:['Multi-bay terminal control board','Fleet onboarding and vehicle documents','Track trip fees and revenue activity'], type:'operator' },
-  { title:'DE RIDE Admin', icon:ShieldCheck, link:'/admin/command-map', description:'Monitor network activity and coordinate urgent safety escalations across the country.', points:['Nationwide 36-state + FCT operations view','Three-way SOS mediation','Live support bridge across trip participants'], type:'admin' },
+  { title: 'Passengers', icon: Users, link: '/auth/register', description: 'Pick a seat, see a clear fare breakdown and travel with a signed QR pass and manual backup code.', points: ['Live parks and published trips', 'Signed QR pass with manual backup code', 'Wallet refunds after backend eligibility checks'], type: 'passenger' },
+  { title: 'Bus Drivers', icon: BusFront, link: '/auth/register', description: 'Publish trips, manage boarding and update seat availability with built-in safety controls.', points: ['Opt-in foreground GPS with consent', 'Capacity and departure changes protected by a 120-second lock', 'Online QR scanner with offline QR verification'], type: 'driver' },
+  { title: 'Bike Riders', icon: Bike, link: '/auth/register', description: 'See ride orders assigned to approved bikers and switch to dispatch mode when both profiles are approved.', points: ['Wallet-funded ride orders', 'One-tap switch between biker and dispatch modes', 'Order updates while the workspace is open'], type: 'biker' },
+  { title: 'Dispatch Riders', icon: Package, link: '/auth/register', description: 'Pick up parcels and complete deliveries with receiver-code confirmation at handoff.', points: ['Parcel order feed', 'Six-digit receiver confirmation code', 'Switch back to biker mode when dual-verified'], type: 'dispatch' },
+  { title: 'Park Operators', icon: MapPinned, link: '/auth/register', description: 'Coordinate assigned terminal trips and follow vehicle verification and trip activity.', points: ['Terminal trip board', 'Vehicle registration and document review', 'Trip lifecycle controls'], type: 'operator' },
+  { title: 'DE RIDE Admin', icon: ShieldCheck, link: '/auth/login', description: 'Monitor network activity and coordinate urgent safety escalations nationwide.', points: ['Live trip and park map', 'Role, KYC and support queues', 'Safety escalation room'], type: 'admin' },
 ];
 
 export function RoleShowcaseTabs() {
   const [active, setActive] = useState(0);
   const role = roles[active];
   const Icon = role.icon;
-  return <div className="role-showcase"><div className="role-tabs" role="tablist" aria-label="DE RIDE user portals">{roles.map((item,i)=>{const TabIcon=item.icon;return <button role="tab" aria-selected={active===i} className={active===i?'active':''} key={item.title} onClick={()=>setActive(i)}><TabIcon size={17}/><span>{item.title}</span></button>;})}</div><article className="role-panel" role="tabpanel"><div className="role-detail"><span className="role-icon"><Icon size={24}/></span><span className="eyebrow">PORTAL 0{active+1} / 06</span><h3>{role.title}</h3><p>{role.description}</p><ul>{role.points.map(point=><li key={point}><Check size={16}/>{point}</li>)}</ul><Link className="cta" href={role.link}>{active===0?'Start your journey':'Open '+role.title+' portal'} <ArrowRight size={16}/></Link></div><PortalPreview type={role.type}/></article></div>;
+  return (
+    <div className="role-showcase">
+      <div className="role-tabs" role="tablist" aria-label="DE RIDE user portals">
+        {roles.map((item, index) => {
+          const TabIcon = item.icon;
+          return <button role="tab" aria-selected={active === index} className={active === index ? 'active' : ''} key={item.title} onClick={() => setActive(index)}><TabIcon size={17} /><span>{item.title}</span></button>;
+        })}
+      </div>
+      <article className="role-panel" role="tabpanel">
+        <div className="role-detail">
+          <span className="role-icon"><Icon size={24} /></span>
+          <span className="eyebrow">PORTAL 0{active + 1} / 06</span>
+          <h3>{role.title}</h3>
+          <p>{role.description}</p>
+          <ul>{role.points.map((point) => <li key={point}><Check size={16} />{point}</li>)}</ul>
+          <Link className="cta" href={role.link}>{active === 0 ? 'Start your journey' : `Explore ${role.title}`} <ArrowRight size={16} /></Link>
+        </div>
+        <IllustrativePreview type={role.type} />
+      </article>
+    </div>
+  );
 }
 
-function PortalPreview({type}:{type:string}) {
-  return <div className={`portal-preview preview-${type}`}><div className="preview-toolbar"><span className="window-dots"><i/><i/><i/></span><span>DE RIDE · {type.toUpperCase()}</span><span className="preview-online"><CircleDot size={10}/> LIVE</span></div>{type==='passenger'?<div className="mock-booking"><div><div className="mock-route"><span>BERGER · LAGOS</span><ArrowRight size={14}/><span>KUTO · OGUN</span></div><h4>Choose your seat</h4><div className="seat-grid">{Array.from({length:14},(_,i)=><span className={i===6?'chosen':i===3||i===9?'taken':''} key={i}>{i===6?'✓':String(i+1).padStart(2,'0')}</span>)}</div></div><div className="mock-summary"><small>FARE SUMMARY</small><b>₦3,500</b><span>Platform fee <i>₦20</i></span><span>Paystack fee <i>₦154</i></span><button><LockKeyhole size={12}/> Secure checkout</button><div className="mock-refunds"><Check size={13}/> Fair refund protection</div></div></div>:type==='driver'?<div className="mock-driver"><div className="driver-status"><span className="online-dot"/> Trip boarding <b>LIVE</b></div><div className="driver-route"><span>Berger Terminal</span><i/><span>Kuto Park Abeokuta</span></div><div className="capacity-box"><div><small>SEATS AVAILABLE</small><b>3 <i>/ 14</i></b></div><div><small>DEPARTURE</small><b>11:45 <i>AM</i></b></div><span className="cooldown"><LockKeyhole size={14}/> 120s update lock</span></div><div className="gps-consent"><Smartphone size={16}/><span><b>Driver App GPS enabled</b><small>Uses location and mobile data while on trip</small></span><Check size={16}/></div></div>:type==='biker'?<div className="mock-radar"><div className="radar-circle radar-a"/><div className="radar-circle radar-b"/><div className="radar-circle radar-c"/><span className="radar-center"><Bike size={18}/></span><span className="radar-user user-a"><Users size={14}/></span><span className="radar-user user-b"><Users size={14}/></span><span className="radar-ride"><b>Passenger nearby</b><small>0.4 km · Ojota Park</small><button>View request <ArrowRight size={12}/></button></span><span className="mode-switch">BIKER MODE <i/> DISPATCH</span></div>:type==='dispatch'?<div className="mock-delivery">{[['AVAILABLE PICKUP','Laptop accessories · Ikeja → Yaba','₦3,800'],['ACTIVE DELIVERY','Documents · Surulere → Victoria Island','Receiver OTP ready']].map(([status,detail,extra])=><div className="delivery-row" key={status}><span className="package-icon"><Package size={17}/></span><div><small>{status}</small><b>{detail}</b><span>{extra}</span></div><ArrowRight size={16}/></div>)}<div className="proof-card"><QrCode size={16}/><span><b>Proof of delivery</b><small>Receiver OTP or QR scan</small></span><ShieldCheck size={18}/></div></div>:type==='operator'?<div className="mock-terminal"><div className="terminal-stats"><span><small>ACTIVE BAYS</small><b>08 <i>/ 12</i></b></span><span><small>BOARDING</small><b>06</b></span><span><small>ON TIME</small><b>94%</b></span></div><div className="bay-list">{[['BAY 01','Lagos → Abeokuta','Boarding'],['BAY 04','Lagos → Ibadan','On time'],['BAY 07','Lagos → Sagamu','Boarding']].map(([bay,route,status])=><div key={bay}><b>{bay}</b><span>{route}</span><i>{status}</i></div>)}</div><button className="fleet-button"><BusFront size={14}/> Add a verified vehicle</button></div>:<div className="mock-command"><div className="command-map"><span className="command-point point-a"/><span className="command-point point-b"/><span className="command-point point-c"/><span className="command-route"/><span className="command-map-label">NIGERIA NETWORK · 36 STATES + FCT</span></div><div className="sos-card"><span><ShieldCheck size={17}/></span><div><small>PRIORITY SOS · LAGOS</small><b>Trip safety request</b><p>Passenger ↔ DE RIDE Admin ↔ Driver</p></div><button>Open case</button></div><div className="admin-metrics"><span><i/> Live trips <b>128</b></span><span><i/> Active parks <b>42</b></span><span><i/> SOS queue <b>01</b></span></div></div>}</div>;
+/** Clearly labelled interface illustration — these numbers are not live data. */
+function IllustrativePreview({ type }: { type: string }) {
+  return (
+    <div className={`portal-preview preview-${type}`}>
+      <div className="preview-toolbar">
+        <span className="window-dots"><i /><i /><i /></span>
+        <span>DE RIDE · {type.toUpperCase()} · INTERFACE PREVIEW</span>
+        <span className="preview-online"><CircleDot size={10} /> EXAMPLE</span>
+      </div>
+      {type === 'passenger' ? (
+        <div className="mock-booking">
+          <div>
+            <div className="mock-route"><span>BERGER · LAGOS</span><ArrowRight size={14} /><span>KUTO · OGUN</span></div>
+            <h4>Choose your seat</h4>
+            <div className="seat-grid">{Array.from({ length: 14 }, (_, index) => <span className={index === 6 ? 'chosen' : index === 3 || index === 9 ? 'taken' : ''} key={index}>{index === 6 ? '✓' : String(index + 1).padStart(2, '0')}</span>)}</div>
+          </div>
+          <div className="mock-summary">
+            <small>FARE SUMMARY</small><b>₦3,500</b>
+            <span>Platform fee <i>₦20</i></span>
+            <span>Paystack fee <i>₦154</i></span>
+            <button><LockKeyhole size={12} /> Secure checkout</button>
+            <div className="mock-refunds"><Check size={13} /> Wallet refund preview</div>
+          </div>
+        </div>
+      ) : type === 'driver' ? (
+        <div className="mock-driver">
+          <div className="driver-status"><span className="online-dot" /> Trip boarding <b>EXAMPLE</b></div>
+          <div className="driver-route"><span>Berger Terminal</span><i /><span>Kuto Park Abeokuta</span></div>
+          <div className="capacity-box">
+            <div><small>SEATS AVAILABLE</small><b>3 <i>/ 14</i></b></div>
+            <div><small>DEPARTURE</small><b>11:45 <i>AM</i></b></div>
+            <span className="cooldown"><LockKeyhole size={14} /> 120s update lock</span>
+          </div>
+          <div className="gps-consent"><Smartphone size={16} /><span><b>Foreground GPS sharing</b><small>Only during an active trip, with consent</small></span><Check size={16} /></div>
+        </div>
+      ) : type === 'biker' ? (
+        <div className="mock-radar">
+          <div className="radar-circle radar-a" /><div className="radar-circle radar-b" /><div className="radar-circle radar-c" />
+          <span className="radar-center"><Bike size={18} /></span>
+          <span className="radar-user user-a"><Users size={14} /></span>
+          <span className="radar-user user-b"><Users size={14} /></span>
+          <span className="radar-ride"><b>Ride order</b><small>Pickup and drop-off shown in workspace</small><button>View order <ArrowRight size={12} /></button></span>
+          <span className="mode-switch">BIKER MODE <i /> DISPATCH</span>
+        </div>
+      ) : type === 'dispatch' ? (
+        <div className="mock-delivery">
+          {[['AVAILABLE PICKUP', 'Parcel details shown in workspace', 'Wallet funded'], ['ACTIVE DELIVERY', 'Parcel details shown in workspace', 'Receiver code required']].map(([status, detail, extra]) => (
+            <div className="delivery-row" key={status}>
+              <span className="package-icon"><Package size={17} /></span>
+              <div><small>{status}</small><b>{detail}</b><span>{extra}</span></div>
+              <ArrowRight size={16} />
+            </div>
+          ))}
+          <div className="proof-card"><ShieldCheck size={16} /><span><b>Receiver confirmation</b><small>Six-digit code at handoff</small></span><Check size={18} /></div>
+        </div>
+      ) : type === 'operator' ? (
+        <div className="mock-terminal">
+          <div className="terminal-stats"><span><small>TRIP BOARD</small><b>EXAMPLE</b></span><span><small>ASSIGNED PARK</small><b>YOUR PARK</b></span><span><small>VEHICLE DOCS</small><b>REVIEW</b></span></div>
+          <div className="bay-list">{[['TRIP 01', 'Lagos → Abeokuta', 'Boarding'], ['TRIP 04', 'Lagos → Ibadan', 'On time'], ['TRIP 07', 'Lagos → Sagamu', 'Boarding']].map(([trip, route, status]) => <div key={trip}><b>{trip}</b><span>{route}</span><i>{status}</i></div>)}</div>
+          <button className="fleet-button"><BusFront size={14} /> Vehicle verification</button>
+        </div>
+      ) : (
+        <div className="mock-command">
+          <div className="command-map"><span className="command-point point-a" /><span className="command-point point-b" /><span className="command-point point-c" /><span className="command-route" /><span className="command-map-label">NIGERIA NETWORK · 36 STATES + FCT</span></div>
+          <div className="sos-card"><span><ShieldCheck size={17} /></span><div><small>SAFETY ESCALATION</small><b>Trip safety request</b><p>Passenger ↔ DE RIDE Admin ↔ Driver</p></div><button>Open case</button></div>
+          <div className="admin-metrics"><span><i /> Live trips <b>from API</b></span><span><i /> Parks <b>from API</b></span><span><i /> Queue <b>from API</b></span></div>
+        </div>
+      )}
+    </div>
+  );
 }

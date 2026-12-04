@@ -126,7 +126,11 @@ func registerPaymentRoutes(v1, secure fiber.Router, db *pgxpool.Pool) {
 		var event struct {
 			Event string `json:"event"`
 			Data  struct {
-				Reference string `json:"reference"`
+				Reference    string `json:"reference"`
+				TransferCode string `json:"transfer_code"`
+				Status       string `json:"status"`
+				Reason       string `json:"reason"`
+				Message      string `json:"message"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(c.Body(), &event); err != nil || event.Event == "" {
@@ -155,7 +159,8 @@ func processPaystackWebhookEvent(db *pgxpool.Pool, eventID string) {
 	if err != nil {
 		return
 	}
-	if eventType == "charge.success" {
+	switch eventType {
+	case "charge.success":
 		var intentType string
 		if err = db.QueryRow(ctx, `SELECT intent_type FROM payment_intents WHERE provider_reference=$1`, reference).Scan(&intentType); err != nil {
 			_, _ = db.Exec(ctx, `UPDATE paystack_webhook_events SET processing_at=NULL,processing_error=$1 WHERE event_id=$2`, err.Error(), eventID)
@@ -177,13 +182,21 @@ func processPaystackWebhookEvent(db *pgxpool.Pool, eventID string) {
 				err = fmt.Errorf("unsupported Paystack intent type")
 			}
 		}
-		if err != nil {
-			_, _ = db.Exec(ctx, `UPDATE paystack_webhook_events SET processing_at=NULL,processing_error=$1 WHERE event_id=$2`, err.Error(), eventID)
-			return
-		}
-	} else if eventType == "charge.failed" {
+	case "charge.failed":
 		_, _ = db.Exec(ctx, `UPDATE payment_intents SET status='FAILED',updated_at=now() WHERE provider_reference=$1 AND status IN ('CREATED','PENDING')`, reference)
 		_, _ = db.Exec(ctx, `UPDATE tickets SET status='CANCELLED' WHERE id=(SELECT purpose_id FROM payment_intents WHERE provider_reference=$1 AND intent_type='TICKET_CHECKOUT') AND status='PENDING'`, reference)
+	case "transfer.success":
+		var transferCode string
+		_ = db.QueryRow(ctx, `SELECT paystack_webhook_events.payload->'data'->>'transfer_code' FROM paystack_webhook_events WHERE event_id=$1`, eventID).Scan(&transferCode)
+		err = settleWithdrawalSuccess(ctx, db, reference, transferCode)
+	case "transfer.failed":
+		err = settleWithdrawalFailure(ctx, db, reference, withdrawalWebhookReason(ctx, db, eventID, "Paystack reported a failed transfer"), false)
+	case "transfer.reversed":
+		err = settleWithdrawalFailure(ctx, db, reference, withdrawalWebhookReason(ctx, db, eventID, "Paystack reversed the transfer"), true)
+	}
+	if err != nil {
+		_, _ = db.Exec(ctx, `UPDATE paystack_webhook_events SET processing_at=NULL,processing_error=$1 WHERE event_id=$2`, err.Error(), eventID)
+		return
 	}
 	_, _ = db.Exec(ctx, `UPDATE paystack_webhook_events SET processed_at=now(),processing_at=NULL,processing_error=NULL WHERE event_id=$1`, eventID)
 }

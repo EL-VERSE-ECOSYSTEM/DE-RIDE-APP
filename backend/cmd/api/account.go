@@ -15,7 +15,7 @@ func registerAccountRoutes(secure fiber.Router, db *pgxpool.Pool) {
 	secure.Get("/transactions", func(c *fiber.Ctx) error {
 		me := c.Locals("identity").(identity)
 		category := strings.ToUpper(strings.TrimSpace(c.Query("category")))
-		rows, err := db.Query(c.UserContext(), `SELECT l.id,l.entry_type,l.amount_ngn,l.created_at,r.id,r.signed_payload,r.payment_intent_id FROM ledger_entries l LEFT JOIN signed_receipts r ON r.ledger_entry_id=l.id WHERE l.user_id=$1 AND ($2='' OR l.entry_type=$2) ORDER BY l.created_at DESC LIMIT 100`, me.UserID, category)
+		rows, err := db.Query(c.UserContext(), `SELECT l.id,l.entry_type,l.amount_ngn,l.platform_fee_ngn,l.payout_amount_ngn,l.created_at,r.id,r.signed_payload,r.payment_intent_id FROM ledger_entries l LEFT JOIN signed_receipts r ON r.ledger_entry_id=l.id WHERE l.user_id=$1 AND ($2='' OR l.entry_type=$2) ORDER BY l.created_at DESC LIMIT 100`, me.UserID, category)
 		if err != nil {
 			return c.Status(503).JSON(errJSON("ERR_TRANSACTIONS_UNAVAILABLE"))
 		}
@@ -23,14 +23,15 @@ func registerAccountRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		items := make([]fiber.Map, 0)
 		for rows.Next() {
 			var id, entryType string
-			var amount int64
+			var amount, platformFee int64
+			var payout *int64
 			var createdAt time.Time
 			var receiptID, signedPayload *string
 			var paymentIntentID *string
-			if err = rows.Scan(&id, &entryType, &amount, &createdAt, &receiptID, &signedPayload, &paymentIntentID); err != nil {
+			if err = rows.Scan(&id, &entryType, &amount, &platformFee, &payout, &createdAt, &receiptID, &signedPayload, &paymentIntentID); err != nil {
 				return c.Status(500).JSON(errJSON("ERR_DATABASE_QUERY"))
 			}
-			items = append(items, fiber.Map{"id": id, "category": entryType, "amount_ngn": amount, "created_at": createdAt, "receipt_id": receiptID, "signed_receipt": signedPayload, "payment_intent_id": paymentIntentID})
+			items = append(items, fiber.Map{"id": id, "category": entryType, "amount_ngn": amount, "platform_fee_ngn": platformFee, "payout_amount_ngn": payout, "created_at": createdAt, "receipt_id": receiptID, "signed_receipt": signedPayload, "payment_intent_id": paymentIntentID})
 		}
 		if err = rows.Err(); err != nil {
 			return c.Status(500).JSON(errJSON("ERR_DATABASE_QUERY"))

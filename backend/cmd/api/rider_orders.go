@@ -5,14 +5,23 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// tripWriter is implemented by both pgxpool.Pool and pgx.Tx so rank awards can
+// either own their transaction or join a caller's transaction.
+type tripWriter interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
 
 func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 	secure.Post("/ride-orders", func(c *fiber.Ctx) error {
@@ -63,7 +72,7 @@ func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 	})
 	secure.Get("/rider/jobs", func(c *fiber.Ctx) error {
 		me := c.Locals("identity").(identity)
-		rows, err := db.Query(c.UserContext(), `SELECT id,'RIDE'::text,pickup_address,dropoff_address,''::text,fare_ngn,total_paid_ngn,status,created_at FROM ride_orders WHERE (status='OPEN' AND ($1='ADMIN' OR ($1='BIKER' AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.biker_approved)))) OR passenger_id=$2 OR biker_id=$2 UNION ALL SELECT id,'PARCEL'::text,pickup_address,dropoff_address,parcel_description,fare_ngn,total_paid_ngn,status,created_at FROM parcel_orders WHERE (status='OPEN' AND ($1='ADMIN' OR ($1='DISPATCH_RIDER' AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.dispatch_approved)))) OR sender_id=$2 OR rider_id=$2 ORDER BY created_at DESC LIMIT 100`, me.Role, me.UserID)
+		rows, err := db.Query(c.UserContext(), `SELECT id,'RIDE'::text,pickup_address,dropoff_address,''::text,fare_ngn,total_paid_ngn,status,created_at,biker_id::text FROM ride_orders WHERE (status='OPEN' AND ($1='ADMIN' OR ($1='BIKER' AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.biker_approved)))) OR passenger_id=$2 OR biker_id=$2 UNION ALL SELECT id,'PARCEL'::text,pickup_address,dropoff_address,parcel_description,fare_ngn,total_paid_ngn,status,created_at,rider_id::text FROM parcel_orders WHERE (status='OPEN' AND ($1='ADMIN' OR ($1='DISPATCH_RIDER' AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.dispatch_approved)))) OR sender_id=$2 OR rider_id=$2 ORDER BY created_at DESC LIMIT 100`, me.Role, me.UserID)
 		if err != nil {
 			return c.Status(503).JSON(errJSON("ERR_RIDER_JOBS_UNAVAILABLE"))
 		}
@@ -73,10 +82,11 @@ func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 			var id, kind, pickup, dropoff, description, status string
 			var fare, total int64
 			var created time.Time
-			if rows.Scan(&id, &kind, &pickup, &dropoff, &description, &fare, &total, &status, &created) != nil {
+			var assignedID *string
+			if rows.Scan(&id, &kind, &pickup, &dropoff, &description, &fare, &total, &status, &created, &assignedID) != nil {
 				return c.Status(500).JSON(errJSON("ERR_DATABASE_QUERY"))
 			}
-			items = append(items, fiber.Map{"id": id, "type": kind, "pickup_address": pickup, "dropoff_address": dropoff, "description": description, "fare_ngn": fare, "total_paid_ngn": total, "status": status, "created_at": created})
+			items = append(items, fiber.Map{"id": id, "type": kind, "pickup_address": pickup, "dropoff_address": dropoff, "description": description, "fare_ngn": fare, "total_paid_ngn": total, "status": status, "created_at": created, "assigned_user_id": assignedID})
 		}
 		return c.JSON(fiber.Map{"jobs": items})
 	})
@@ -153,6 +163,86 @@ func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		}
 		return c.JSON(fiber.Map{"id": c.Params("id"), "type": kind, "status": "COMPLETED", "rank": award})
 	})
+	secure.Post("/rider/jobs/:kind/:id/cancel", func(c *fiber.Ctx) error {
+		me := c.Locals("identity").(identity)
+		table, assignedTo, kind, err := riderJobTable(c.Params("kind"))
+		if err != nil {
+			return c.Status(404).JSON(errJSON("ERR_RIDER_JOB_NOT_FOUND"))
+		}
+		customerColumn := "passenger_id"
+		if kind == "PARCEL" {
+			customerColumn = "sender_id"
+		}
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		_ = c.BodyParser(&in)
+		reason := strings.ToUpper(strings.TrimSpace(in.Reason))
+		if len(reason) < 3 || len(reason) > 120 {
+			reason = "CUSTOMER_CANCELLED"
+		}
+		tx, err := db.Begin(c.UserContext())
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		defer tx.Rollback(c.UserContext())
+		var customerID string
+		var assignedID *string
+		var status, paymentStatus string
+		var total int64
+		if err = tx.QueryRow(c.UserContext(), `SELECT `+customerColumn+`,`+assignedTo+`,status,payment_status,total_paid_ngn FROM `+table+` WHERE id=$1 FOR UPDATE`, c.Params("id")).Scan(&customerID, &assignedID, &status, &paymentStatus, &total); err != nil {
+			return c.Status(404).JSON(errJSON("ERR_RIDER_JOB_NOT_FOUND"))
+		}
+		isCustomer := me.Role == "ADMIN" || me.UserID == customerID
+		isAssignedRider := assignedID != nil && me.UserID == *assignedID
+		if !isCustomer && !isAssignedRider {
+			return c.Status(403).JSON(errJSON("ERR_RIDER_JOB_CANCEL_FORBIDDEN"))
+		}
+		if isCustomer {
+			if status != "OPEN" && status != "ACCEPTED" || paymentStatus == "REFUNDED" {
+				return c.Status(409).JSON(errJSON("ERR_RIDER_JOB_CANCEL_INVALID"))
+			}
+			key := strings.TrimSpace(c.Get("Idempotency-Key"))
+			if len(key) < 12 || len(key) > 120 {
+				return c.Status(400).JSON(errJSON("ERR_IDEMPOTENCY_KEY_REQUIRED"))
+			}
+			if _, err = tx.Exec(c.UserContext(), `UPDATE `+table+` SET `+assignedTo+`=NULL,status='CANCELLED',payment_status='REFUNDED',cancellation_reason=$2,cancelled_at=now(),refunded_at=now(),updated_at=now() WHERE id=$1`, c.Params("id"), reason); err != nil {
+				return c.Status(500).JSON(errJSON("ERR_RIDER_JOB_UPDATE_FAILED"))
+			}
+			if _, err = tx.Exec(c.UserContext(), `INSERT INTO wallet_accounts(user_id,balance_ngn) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING`, customerID); err != nil {
+				return c.Status(500).JSON(errJSON("ERR_WALLET_CREDIT_FAILED"))
+			}
+			if _, err = tx.Exec(c.UserContext(), `UPDATE wallet_accounts SET balance_ngn=balance_ngn+$1 WHERE user_id=$2`, total, customerID); err != nil {
+				return c.Status(500).JSON(errJSON("ERR_WALLET_CREDIT_FAILED"))
+			}
+			ledgerID, err := insertLedger(c.UserContext(), tx, customerID, "rider-refund:"+key, total, "REFUND")
+			if err != nil {
+				return c.Status(409).JSON(errJSON("ERR_REFUND_ALREADY_REQUESTED"))
+			}
+			if err = storeSignedReceipt(c.UserContext(), tx, customerID, "REFUND", ledgerID, map[string]any{
+				"order_id": c.Params("id"), "order_type": kind, "amount_ngn": total, "reason": reason, "type": "REFUND", "issued_at": time.Now().UTC().Format(time.RFC3339),
+			}); err != nil {
+				return c.Status(503).JSON(errJSON("ERR_RECEIPT_SIGNING_UNAVAILABLE"))
+			}
+			_, _ = tx.Exec(c.UserContext(), `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) VALUES($1,'PAYMENT',$2,$3,'/transactions',jsonb_build_object('order_id',$4,'amount_ngn',$5))`, customerID, kind+" order refunded", fmt.Sprintf("₦%d was credited to your wallet.", total), c.Params("id"), total)
+			if err = tx.Commit(c.UserContext()); err != nil {
+				return c.Status(500).JSON(errJSON("ERR_REFUND_COMMIT_FAILED"))
+			}
+			go sendPushNotificationToUser(db, customerID, "Order refunded", "Your DE RIDE wallet was credited.", "/transactions")
+			return c.JSON(fiber.Map{"id": c.Params("id"), "type": kind, "status": "CANCELLED", "payment_status": "REFUNDED", "refund_amount_ngn": total})
+		}
+		if status != "ACCEPTED" && status != "IN_PROGRESS" {
+			return c.Status(409).JSON(errJSON("ERR_RIDER_JOB_CANCEL_INVALID"))
+		}
+		if _, err = tx.Exec(c.UserContext(), `UPDATE `+table+` SET `+assignedTo+`=NULL,status='OPEN',cancellation_reason='RIDER_RELEASED',cancelled_at=now(),updated_at=now() WHERE id=$1`, c.Params("id")); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_RIDER_JOB_UPDATE_FAILED"))
+		}
+		_, _ = tx.Exec(c.UserContext(), `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) VALUES($1,'TRIP','Rider released your order',$2,'/notifications',jsonb_build_object('order_id',$3))`, customerID, "Your order is available for another rider.", c.Params("id"))
+		if err = tx.Commit(c.UserContext()); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_RIDER_JOB_UPDATE_FAILED"))
+		}
+		return c.JSON(fiber.Map{"id": c.Params("id"), "type": kind, "status": "OPEN", "payment_status": paymentStatus})
+	})
 }
 
 func awardCompletedRiderTrip(ctx context.Context, db *pgxpool.Pool, userID string) (fiber.Map, error) {
@@ -161,53 +251,125 @@ func awardCompletedRiderTrip(ctx context.Context, db *pgxpool.Pool, userID strin
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	award, err := awardCompletedTrip(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return award, nil
+}
+
+// awardCompletedTrip increments the user's completed-trip counter, promotes
+// their rank and credits a one-time prize. All writes are idempotent per rank
+// so a retry can never pay the same milestone twice.
+func awardCompletedTrip(ctx context.Context, q tripWriter, userID string) (fiber.Map, error) {
 	var role, current string
 	var count int
-	if err = tx.QueryRow(ctx, `UPDATE users SET completed_trips=completed_trips+1 WHERE id=$1 RETURNING active_role,current_rank,completed_trips`, userID).Scan(&role, &current, &count); err != nil {
+	if err := q.QueryRow(ctx, `UPDATE users SET completed_trips=completed_trips+1 WHERE id=$1 RETURNING active_role,current_rank,completed_trips`, userID).Scan(&role, &current, &count); err != nil {
 		return nil, err
 	}
 	var rankID string
 	var threshold int
 	var prize int64
-	err = tx.QueryRow(ctx, `SELECT id,trips_required,prize_ngn FROM ranks WHERE role=$1 AND trips_required<=$2 ORDER BY trips_required DESC LIMIT 1`, role, count).Scan(&rankID, &threshold, &prize)
+	err := q.QueryRow(ctx, `SELECT id,trips_required,prize_ngn FROM ranks WHERE role=$1 AND trips_required<=$2 ORDER BY trips_required DESC LIMIT 1`, role, count).Scan(&rankID, &threshold, &prize)
 	if err == pgx.ErrNoRows {
-		if err = tx.Commit(ctx); err != nil {
-			return nil, err
-		}
 		return fiber.Map{"title": current, "completed_trips": count, "prize_ngn": 0}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	title, medal := rankPresentation(role, threshold)
-	if _, err = tx.Exec(ctx, `UPDATE users SET current_rank=$2,current_medal=$3 WHERE id=$1`, userID, title, medal); err != nil {
+	if _, err = q.Exec(ctx, `UPDATE users SET current_rank=$2,current_medal=$3 WHERE id=$1`, userID, title, medal); err != nil {
 		return nil, err
 	}
 	paid := false
 	if prize > 0 {
 		key := "rank-prize:" + userID + ":" + rankID
 		var ledgerID string
-		err = tx.QueryRow(ctx, `INSERT INTO ledger_entries(user_id,idempotency_key,amount_ngn,entry_type) VALUES($1,$2,$3,'RANK_CASH_PRIZE') ON CONFLICT(idempotency_key) DO NOTHING RETURNING id`, userID, key, prize).Scan(&ledgerID)
+		err = q.QueryRow(ctx, `INSERT INTO ledger_entries(user_id,idempotency_key,amount_ngn,entry_type) VALUES($1,$2,$3,'RANK_CASH_PRIZE') ON CONFLICT(idempotency_key) DO NOTHING RETURNING id`, userID, key, prize).Scan(&ledgerID)
 		if err == nil {
-			if _, err = tx.Exec(ctx, `INSERT INTO wallet_accounts(user_id,balance_ngn) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
+			if _, err = q.Exec(ctx, `INSERT INTO wallet_accounts(user_id,balance_ngn) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 				return nil, err
 			}
-			if _, err = tx.Exec(ctx, `UPDATE wallet_accounts SET balance_ngn=balance_ngn+$1 WHERE user_id=$2`, prize, userID); err != nil {
+			if _, err = q.Exec(ctx, `UPDATE wallet_accounts SET balance_ngn=balance_ngn+$1 WHERE user_id=$2`, prize, userID); err != nil {
 				return nil, err
 			}
-			if err = storeSignedReceipt(ctx, tx, userID, "RANK_CASH_PRIZE", ledgerID, map[string]any{"rank_id": rankID, "rank": title, "prize_ngn": prize, "completed_trips": count}); err != nil {
+			if err = storeSignedReceipt(ctx, q, userID, "RANK_CASH_PRIZE", ledgerID, map[string]any{"rank_id": rankID, "rank": title, "prize_ngn": prize, "completed_trips": count}); err != nil {
 				return nil, err
 			}
-			_, _ = tx.Exec(ctx, `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) VALUES($1,'WALLET','Rank reward unlocked',$2,'/transactions',jsonb_build_object('rank',$3,'amount_ngn',$4))`, userID, fmt.Sprintf("You reached %s and earned ₦%d.", title, prize), title, prize)
+			_, _ = q.Exec(ctx, `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) VALUES($1,'WALLET','Rank reward unlocked',$2,'/transactions',jsonb_build_object('rank',$3,'amount_ngn',$4))`, userID, fmt.Sprintf("You reached %s and earned ₦%d.", title, prize), title, prize)
 			paid = true
-		} else if err != pgx.ErrNoRows {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return nil, err
-	}
 	return fiber.Map{"title": title, "medal": medal, "completed_trips": count, "prize_ngn": prize, "prize_credited": paid}, nil
+}
+
+// busCashbackBasisPoints maps the passenger rank perks from BUILD.docx.
+func busCashbackBasisPoints(rank string) int64 {
+	switch strings.ToLower(strings.TrimSpace(rank)) {
+	case "highway cruiser":
+		return 100 // 1%
+	case "express voyager":
+		return 200 // 2%
+	case "interstate marshal":
+		return 350 // 3.5%
+	case "de ride legend":
+		return 500 // 5%
+	default:
+		return 0
+	}
+}
+
+func awardBusCompletionCashback(ctx context.Context, db *pgxpool.Pool, userID, tripID, ticketID string, fare int64) error {
+	var rank string
+	if err := db.QueryRow(ctx, `SELECT current_rank FROM users WHERE id=$1`, userID).Scan(&rank); err != nil {
+		return err
+	}
+	basisPoints := busCashbackBasisPoints(rank)
+	if basisPoints == 0 || fare <= 0 {
+		return nil
+	}
+	amount := fare * basisPoints / 10_000
+	if amount <= 0 {
+		return nil
+	}
+	key := "bus-cashback:" + ticketID
+	var exists bool
+	if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE idempotency_key=$1)`, key).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `INSERT INTO wallet_accounts(user_id,balance_ngn) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
+		return err
+	}
+	ledgerID, err := insertLedger(ctx, tx, userID, key, amount, "CASHBACK")
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE wallet_accounts SET balance_ngn=balance_ngn+$1 WHERE user_id=$2`, amount, userID); err != nil {
+		return err
+	}
+	if err = storeSignedReceipt(ctx, tx, userID, "CASHBACK", ledgerID, map[string]any{
+		"trip_id": tripID, "ticket_id": ticketID, "rank": rank, "percent": float64(basisPoints) / 100,
+		"amount_ngn": amount, "type": "CASHBACK", "issued_at": time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		return err
+	}
+	_, _ = tx.Exec(ctx, `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) VALUES($1,'WALLET','Rank cashback earned',$2,'/transactions',jsonb_build_object('trip_id',$3,'rank',$4,'amount_ngn',$5))`,
+		userID, fmt.Sprintf("Your %s rank earned ₦%d cashback on this trip.", rank, amount), tripID, rank, amount)
+	return tx.Commit(ctx)
 }
 
 func rankPresentation(role string, trips int) (string, string) {

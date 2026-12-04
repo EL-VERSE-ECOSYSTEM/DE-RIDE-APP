@@ -3,8 +3,10 @@ const STORE = 'ticket-keys';
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    const request = indexedDB.open(DB_NAME, 2);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
@@ -90,18 +92,92 @@ export function createManualTicketCode(state: string, digits: string): string {
   return `DR-${state}-${digits}-${String(value).padStart(2, '0')}`;
 }
 
-export async function queueOfflineScan(code: string): Promise<void> {
+export type OfflineScan = {
+  code: string; scanned_at: string; api_base?: string; access_token?: string;
+};
+
+export async function cacheOfflineAuth(apiBase: string, accessToken: string | null): Promise<void> {
+  if (!apiBase || !accessToken) return;
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction('ticket-keys', 'readwrite');
-    tx.objectStore('ticket-keys').put({ code, scanned_at: new Date().toISOString() }, `scan:${crypto.randomUUID()}`);
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(apiBase, 'api:base');
+    tx.objectStore(STORE).put(accessToken, 'auth:access');
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
   db.close();
 }
 
-export type OfflineScan = { code: string; scanned_at: string };
+export async function queueOfflineScan(code: string, apiBase?: string, accessToken?: string | null): Promise<void> {
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put({
+      code, scanned_at: new Date().toISOString(), api_base: apiBase, access_token: accessToken ?? undefined,
+    } satisfies OfflineScan, `scan:${crypto.randomUUID()}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+/** Registers Background Sync where supported; the page keeps its online listener as a fallback. */
+export async function registerScanBackgroundSync(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const sync = (registration as ServiceWorkerRegistration & { sync?: { register(tag: string): Promise<void> } }).sync;
+    if (!sync) return false;
+    await sync.register('deride-sync-scans');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type CachedOfflineTicket = {
+  id: string; manual_code: string; park_name: string; departure_at: string;
+  seat_code: string; signed: SignedTicket; cached_at: string;
+};
+
+export async function cacheOfflineTicket(ticket: CachedOfflineTicket): Promise<void> {
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(ticket, `ticket:${ticket.id}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function readOfflineTickets(): Promise<CachedOfflineTicket[]> {
+  const db = await openDB();
+  const tickets = await new Promise<CachedOfflineTicket[]>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const store = tx.objectStore(STORE);
+    const keys = store.getAllKeys();
+    const values = store.getAll();
+    tx.oncomplete = () => resolve(keys.result.flatMap((key, index) => (
+      String(key).startsWith('ticket:') ? [values.result[index] as CachedOfflineTicket] : []
+    )));
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  return tickets.sort((a, b) => new Date(b.departure_at).getTime() - new Date(a.departure_at).getTime());
+}
+
+export async function removeOfflineTicket(id: string): Promise<void> {
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(`ticket:${id}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
 export async function readOfflineScans(): Promise<{key: IDBValidKey; scan: OfflineScan}[]> {
   const db = await openDB();
   const scans = await new Promise<{key: IDBValidKey; scan: OfflineScan}[]>((resolve, reject) => {

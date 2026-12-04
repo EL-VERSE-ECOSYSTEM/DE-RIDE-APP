@@ -65,6 +65,30 @@ func registerTripRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		}
 		return c.JSON(fiber.Map{"messages": items})
 	})
+	// chat-status lets the client render the real six-minute post-arrival
+	// countdown. It reuses the same access and expiry rules as /messages.
+	secure.Get("/trips/:tripID/chat-status", func(c *fiber.Ctx) error {
+		me := c.Locals("identity").(identity)
+		var allowed, escalated bool
+		var status string
+		var arrivedAt *time.Time
+		err := db.QueryRow(c.UserContext(), `SELECT
+			EXISTS(SELECT 1 FROM trips t WHERE t.id=$1 AND (t.driver_id=$2 OR EXISTS(SELECT 1 FROM tickets k WHERE k.trip_id=t.id AND k.passenger_id=$2) OR EXISTS(SELECT 1 FROM trip_operator_assignments a WHERE a.trip_id=t.id AND a.user_id=$2) OR EXISTS(SELECT 1 FROM park_operator_assignments a WHERE a.park_id=t.park_id AND a.user_id=$2) OR ($3='ADMIN' AND EXISTS(SELECT 1 FROM escalations e WHERE e.trip_id=t.id AND e.status IN ('OPEN','IN_PROGRESS'))))),
+			EXISTS(SELECT 1 FROM escalations e WHERE e.trip_id=$1 AND e.status IN ('OPEN','IN_PROGRESS')),
+			COALESCE((SELECT status FROM trips t WHERE t.id=$1),''),
+			(SELECT arrived_at FROM trips t WHERE t.id=$1)`, c.Params("tripID"), me.UserID, me.Role).Scan(&allowed, &escalated, &status, &arrivedAt)
+		if err != nil || !allowed {
+			return c.Status(404).JSON(errJSON("ERR_TRIP_ACCESS_DENIED"))
+		}
+		var expiresAt *time.Time
+		expired := false
+		if arrivedAt != nil {
+			deadline := arrivedAt.Add(6 * time.Minute)
+			expiresAt = &deadline
+			expired = time.Now().After(deadline) && !escalated
+		}
+		return c.JSON(fiber.Map{"trip_id": c.Params("tripID"), "status": status, "arrived_at": arrivedAt, "chat_expires_at": expiresAt, "escalated": escalated, "expired": expired})
+	})
 	secure.Get("/trips", func(c *fiber.Ctx) error {
 		state := strings.ToUpper(strings.TrimSpace(c.Query("state")))
 		if len(state) > 2 {

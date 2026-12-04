@@ -1,23 +1,84 @@
 'use client';
 
-import {useEffect,useRef,useState} from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import {ArrowLeft,ArrowRight,BusFront,CheckCircle2,Clock3,Info,LockKeyhole,MapPin,ShieldCheck,Ticket,TriangleAlert,Wallet} from 'lucide-react';
-import {apiRequest} from '@/lib/api-client';
-import {PremiumTicketQR} from '@/components/premium-ticket-qr';
+import { ArrowRight, RefreshCw, Ticket } from 'lucide-react';
+import { ApiError, apiGet } from '@/lib/api-client';
+import { useLanguage } from '@/components/language-provider';
+import { WorkspaceShell } from '@/components/workspace-shell';
 
-type Trip={id:string;park_name:string;state_code:string;fare_ngn:number;capacity:number;seats_available:number;departure_at:string;status:string};
-type TicketRow={id:string;trip_id:string;seat_code:string;manual_code:string;total_paid_ngn:number;status:string;park_name:string;departure_at:string;qr_payload:unknown;authorization_url?:string|null};
-const money=(n:number)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN',maximumFractionDigits:0}).format(n);
-function paystackFee(base:number){const kobo=base*100;const fee=Math.min(200000,Math.round(kobo*.015)+(kobo<250000?0:10000));return Math.ceil(fee/100)}
+type TicketRow = {
+  id: string; trip_id: string; seat_code: string; manual_code: string; total_paid_ngn: number;
+  status: string; park_name: string; departure_at: string; authorization_url: string | null;
+};
 
-export default function TicketsPage(){
- const[tab,setTab]=useState<'TRIPS'|'TICKETS'>('TRIPS');const[paymentMethod,setPaymentMethod]=useState<'WALLET'|'PAYSTACK'>('WALLET');const[trips,setTrips]=useState<Trip[]>([]);const[tickets,setTickets]=useState<TicketRow[]>([]);const[chosen,setChosen]=useState<Trip|null>(null);const[taken,setTaken]=useState<string[]>([]);const[unavailable,setUnavailable]=useState<string[]>([]);const[seat,setSeat]=useState('');const[openPass,setOpenPass]=useState('');const[busy,setBusy]=useState(false);const[loading,setLoading]=useState(true);const[notice,setNotice]=useState('');const[error,setError]=useState('');const checkoutKey=useRef<{fingerprint:string;key:string}|null>(null);
- async function load(){const[a,b]=await Promise.all([apiRequest('/trips'),apiRequest('/my-tickets')]);const ad=await a.json(),bd=await b.json();if(!a.ok)throw new Error(ad.message||ad.error||'Trips are unavailable.');if(!b.ok)throw new Error(bd.message||bd.error||'Tickets are unavailable.');setTrips(ad.trips||[]);setTickets(bd.tickets||[])}
- useEffect(()=>{let alive=true;void(async()=>{try{const params=new URLSearchParams(location.search);if(params.get('payment')==='return'){const ref=params.get('reference');if(ref){const v=await apiRequest(`/payments/verify?reference=${encodeURIComponent(ref)}`);const d=await v.json();if(!v.ok)throw new Error(d.message||d.error||'Payment is not confirmed yet.');if(alive){setNotice('Payment verified. Your signed boarding pass is ready.');setTab('TICKETS')}}history.replaceState({},'','/tickets')}await load()}catch(e){if(alive)setError(e instanceof Error?e.message:'Tickets could not be loaded.')}finally{if(alive)setLoading(false)}})();return()=>{alive=false}},[]);
- async function choose(trip:Trip){setError('');setChosen(trip);setSeat('');setTaken([]);setUnavailable([]);try{const r=await apiRequest(`/trips/${trip.id}/seats`);const d=await r.json();if(!r.ok)throw new Error(d.message||d.error||'Seat map unavailable.');setTaken(d.taken_seats||[]);setUnavailable(d.unavailable_seats||[])}catch(e){setError(e instanceof Error?e.message:'Seat map unavailable.')}}
- async function book(){if(!chosen||!seat)return;setBusy(true);setError('');setNotice('');const fingerprint=`${chosen.id}:${seat}:${paymentMethod}`;if(checkoutKey.current?.fingerprint!==fingerprint)checkoutKey.current={fingerprint,key:crypto.randomUUID()};try{const r=await apiRequest('/tickets/checkout',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':checkoutKey.current.key},body:JSON.stringify({trip_id:chosen.id,seat_code:seat,payment_method:paymentMethod})});const d=await r.json();if(!r.ok)throw new Error(d.message||d.error||'Ticket checkout failed.');if(d.authorization_url){location.assign(d.authorization_url);return}checkoutKey.current=null;setNotice(`Ticket confirmed · Seat ${seat} · ${d.manual_code}`);setChosen(null);setSeat('');await load();setTab('TICKETS');setOpenPass(d.ticket_id||'')}catch(e){setError(e instanceof Error?e.message:'Checkout failed. Retry to safely reuse this checkout request.')}finally{setBusy(false)}}
- async function refund(ticket:TicketRow,claim:'CANCEL'|'LATE_ARRIVAL'|'NO_SHOW'){const descriptions={CANCEL:'Cancel before departure. The eligible base fare is credited to your DE RIDE wallet; service and payment fees are not refunded.',LATE_ARRIVAL:'Request the late-arrival refund. Eligibility is checked against the trip and scan time.',NO_SHOW:'Request the no-show refund. Eligibility is checked after the trip and against boarding scans.'};if(!confirm(descriptions[claim]))return;setError('');setNotice('');try{const r=await apiRequest(`/tickets/${ticket.id}/refund`,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({claim_type:claim,destination:'WALLET'})});const d=await r.json();if(!r.ok)throw new Error(d.message||d.error||'Refund could not be processed.');setNotice(`${money(d.refund_amount_ngn)} credited to your DE RIDE wallet.`);await load()}catch(e){setError(e instanceof Error?e.message:'Refund could not be processed.')}}
- return <main className="wallet-page"><header className="wallet-top"><Link href="/passenger/explore" className="wallet-brand"><span>DR</span>DE <i>RIDE</i></Link><Link href="/passenger/explore" className="wallet-back"><ArrowLeft size={15}/> Passenger workspace</Link></header><div className="wallet-content ticket-content"><div className="wallet-title"><span>BUS TICKETS</span><h1>Trips &amp; boarding passes</h1><p>Pick a trip, choose an available seat, and receive a signed boarding QR with a manual backup code.</p></div>{error&&<div className="premium-feedback is-error" role="alert"><TriangleAlert size={20}/><span><b>We couldn’t complete that</b><small>{error}</small></span></div>}{notice&&<div className="wallet-success" role="status"><CheckCircle2 size={17}/>{notice}</div>}<nav className="wallet-presets ticket-tabs"><button className={tab==='TRIPS'?'selected':''} onClick={()=>{setTab('TRIPS');setChosen(null)}}><BusFront size={15}/> Find a trip</button><button className={tab==='TICKETS'?'selected':''} onClick={()=>{setTab('TICKETS');setChosen(null)}}><Ticket size={15}/> Boarding passes ({tickets.length})</button></nav>
- {tab==='TRIPS'?(chosen?<section className="ticket-booking"><div className="wallet-card ticket-trip-summary"><button className="ticket-back" onClick={()=>setChosen(null)}><ArrowLeft size={15}/> All trips</button><div className="wallet-card-label"><MapPin size={15}/> SELECTED ROUTE</div><h2>{chosen.park_name} <i>·</i> {chosen.state_code}</h2><p><Clock3 size={14}/> {new Date(chosen.departure_at).toLocaleString('en-NG',{dateStyle:'medium',timeStyle:'short'})}</p><div className="ticket-trip-stats"><span><b>{chosen.capacity}</b><small>Seats in bus</small></span><span><b>{chosen.seats_available}</b><small>Seats available</small></span><span><b>{money(chosen.fare_ngn)}</b><small>Base fare</small></span></div></div><section className="wallet-card bus-seat-card"><div className="bus-heading"><div><span className="account-kicker">CHOOSE YOUR SEAT</span><h2>Bus layout · top view</h2></div><span className="bus-capacity">{chosen.capacity}-seat bus</span></div><div className="bus-cabin"><div className="bus-front"><span>FRONT</span><span className="bus-driver">DRIVER</span></div><div className="bus-seat-grid">{Array.from({length:chosen.capacity},(_,i)=>{const value=String(i+1),isTaken=taken.includes(value),isUnavailable=unavailable.includes(value),disabled=isTaken||isUnavailable;return <button key={value} type="button" aria-pressed={seat===value} aria-label={`Seat ${value}${isTaken?' booked or held':isUnavailable?' unavailable':seat===value?' selected':' available'}`} title={isTaken?'Booked or held':isUnavailable?'Unavailable':`Seat ${value} · Available`} disabled={disabled} className={`bus-seat ${isTaken?'is-booked':isUnavailable?'is-unavailable':seat===value?'is-selected':'is-free'}`} style={{gridColumn:(i%4<2?i%4+1:i%4+2),gridRow:Math.floor(i/4)+1}} onClick={()=>setSeat(value)}>{value}</button>})}<span className="bus-aisle" aria-hidden="true"/></div><div className="bus-rear"><BusFront size={17}/><span>REAR</span></div></div><div className="bus-legend"><span><i className="legend-free"/> Available</span><span><i className="legend-booked"/> Booked or held</span><span><i className="legend-blocked"/> Unavailable</span><span><i className="legend-selected"/> Your selection</span></div><p className="ticket-seat-note"><Info size={15}/> Seat status is checked again during secure checkout, so a seat can sell while you choose.</p></section><section className="wallet-card ticket-checkout"><div className="bus-heading"><div><span className="account-kicker">SECURE CHECKOUT</span><h2>Fare breakdown</h2></div><ShieldCheck size={20}/></div><div className="checkout-line"><span>Base fare</span><b>{money(chosen.fare_ngn)}</b></div><div className="checkout-line"><span>DE RIDE booking fee <small>Non-refundable</small></span><b>{money(20)}</b></div>{paymentMethod==='PAYSTACK'&&<div className="checkout-line"><span>Estimated Paystack fee</span><b>{money(paystackFee(chosen.fare_ngn+20))}</b></div>}<div className="checkout-total"><span>Estimated total <small>Server confirms final fee and any eligible plan waiver</small></span><b>{money(chosen.fare_ngn+20+(paymentMethod==='PAYSTACK'?paystackFee(chosen.fare_ngn+20):0))}</b></div><div className="wallet-presets"><button className={paymentMethod==='WALLET'?'selected':''} onClick={()=>setPaymentMethod('WALLET')}><Wallet size={15}/> DE RIDE wallet</button><button className={paymentMethod==='PAYSTACK'?'selected':''} onClick={()=>setPaymentMethod('PAYSTACK')}>Paystack</button></div><button className="wallet-primary ticket-pay" disabled={!seat||busy} onClick={()=>void book()}>{busy?'Securing your seat…':seat?`Book seat ${seat}`:'Choose a seat to continue'}<ArrowRight size={16}/></button><p className="ticket-secure-note"><LockKeyhole size={14}/> Checkout is protected with an idempotency key and a final server-side seat check.</p></section></section>:<section className="ticket-trip-list">{loading?<div className="wallet-empty"><span className="account-spinner"/>Loading scheduled trips…</div>:trips.length?trips.map(t=><article className="wallet-card ticket-trip-card" key={t.id}><span className="ticket-bus-icon"><BusFront size={19}/></span><div className="ticket-trip-main"><b>{t.park_name} <i>·</i> {t.state_code}</b><small>{new Date(t.departure_at).toLocaleString('en-NG',{dateStyle:'medium',timeStyle:'short'})}</small><div className="ticket-seat-availability"><span className="availability-track"><i style={{width:`${Math.min(100,100*t.seats_available/Math.max(1,t.capacity))}%`}}/></span><small>{t.seats_available} of {t.capacity} seats open</small></div></div><strong>{money(t.fare_ngn)}</strong><button className="wallet-primary" disabled={!t.seats_available} onClick={()=>void choose(t)}>{t.seats_available?'Choose seat':'Full'}<ArrowRight size={15}/></button></article>):<div className="ticket-empty"><BusFront size={26}/><span>No upcoming trips yet.<small>New scheduled trips will show here after a driver publishes an approved bus.</small></span></div>}</section>):<section className="ticket-pass-list">{loading?<div className="wallet-empty"><span className="account-spinner"/>Loading boarding passes…</div>:tickets.length?tickets.map(t=><article className="wallet-card ticket-pass-card" key={t.id}><div className="ticket-pass-summary"><span className="ticket-bus-icon"><Ticket size={19}/></span><div><b>{t.park_name} · Seat {t.seat_code}</b><small>{new Date(t.departure_at).toLocaleString('en-NG',{dateStyle:'medium',timeStyle:'short'})} · {t.status}</small><code>{t.manual_code}</code></div><strong>{money(t.total_paid_ngn)}</strong></div>{t.status==='PENDING'&&t.authorization_url&&<a className="wallet-primary" href={t.authorization_url}>Complete Paystack payment <ArrowRight size={15}/></a>}{(t.status==='CONFIRMED'||t.status==='BOARDED')&&<div className="ticket-pass-actions">{t.status==='CONFIRMED'&&<><button className="wallet-primary" onClick={()=>setOpenPass(openPass===t.id?'':t.id)}>{openPass===t.id?'Hide QR pass':'Show signed QR pass'}<Ticket size={15}/></button>{new Date(t.departure_at)>new Date()&&<button className="wallet-secondary ticket-refund-button" onClick={()=>void refund(t,'CANCEL')}>Cancel · eligible refund</button>}</>}{new Date(t.departure_at)<new Date()&&<button className="wallet-secondary ticket-refund-button" onClick={()=>void refund(t,t.status==='BOARDED'?'LATE_ARRIVAL':'NO_SHOW')}>{t.status==='BOARDED'?'Late-arrival claim':'No-show claim'}</button>}</div>}{openPass===t.id&&t.status==='CONFIRMED'&&<PremiumTicketQR payload={t.qr_payload} code={t.manual_code}/>}</article>):<div className="ticket-empty"><Ticket size={26}/><span>No boarding passes yet.<small>Confirmed tickets stay here with their signed QR and manual code.</small></span></div>}</section>}</div></main>
+export default function TicketsPage() {
+  const { t } = useLanguage();
+  const [tickets, setTickets] = useState<TicketRow[]>([]);
+  const [filter, setFilter] = useState('ALL');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await apiGet<{ tickets: TicketRow[] }>('/my-tickets');
+      setTickets(data.tickets ?? []);
+      setError('');
+    } catch (error) {
+      setError(error instanceof ApiError && error.status === 401 ? t('Sign in to continue.') : error instanceof Error ? error.message : t('My tickets') + ' unavailable.');
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const visible = useMemo(() => {
+    if (filter === 'ALL') return tickets;
+    if (filter === 'UPCOMING') return tickets.filter((row) => row.status === 'CONFIRMED' || row.status === 'PENDING');
+    return tickets.filter((row) => ['CANCELLED', 'REFUNDED', 'BOARDED', 'EXPIRED'].includes(row.status));
+  }, [tickets, filter]);
+
+  return (
+    <WorkspaceShell title={t('My tickets')} subtitle="Signed boarding passes, manual backup codes and live refund windows." role="PASSENGER">
+      <div className="support-actions-bar">
+        <div className="ticket-filters">
+          {[['ALL', 'All'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past']].map(([value, label]) => (
+            <button type="button" key={value} className={filter === value ? 'is-active' : ''} onClick={() => setFilter(value)}>{label}</button>
+          ))}
+        </div>
+        <button type="button" className="button-secondary" onClick={() => void load()}><RefreshCw size={14} /> {t('Refresh')}</button>
+      </div>
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      <section className="surface-card" style={{ marginTop: 14 }}>
+        <div className="workspace-pagehead"><div><span className="eyebrow">BOARDING PASSES</span><h2>{t('My tickets')}</h2><p>{visible.length} ticket{visible.length === 1 ? '' : 's'}</p></div><Ticket size={20} /></div>
+        <div className="ticket-list">
+          {visible.length === 0 ? (
+            <div className="empty-state">
+              {t('No tickets yet.')}
+              <div style={{ marginTop: 12 }}><Link className="button-primary" href="/passenger/explore">{t('Find a ride')} <ArrowRight size={14} /></Link></div>
+            </div>
+          ) : visible.map((item) => (
+            <article className="ticket-row" key={item.id}>
+              <div className="workspace-pagehead">
+                <div><strong>{item.park_name}</strong><p>{new Date(item.departure_at).toLocaleString('en-NG')} · Seat {item.seat_code}</p></div>
+                <span className={`badge ${item.status === 'CONFIRMED' ? 'badge--ok' : item.status === 'PENDING' ? 'badge--warn' : ''}`}>{item.status.replaceAll('_', ' ')}</span>
+              </div>
+              <div className="ticket-row-meta">
+                <span>{t('Fare')}: <b>₦{item.total_paid_ngn.toLocaleString('en-NG')}</b></span>
+                <code>{item.manual_code}</code>
+              </div>
+              <div className="console-actions">
+                <Link className="button-primary" href={`/passenger/tickets/${item.id}`}>{t('Boarding pass')}</Link>
+                {item.status === 'PENDING' && item.authorization_url && <a className="button-secondary" href={item.authorization_url} target="_blank" rel="noreferrer">{t('Verify payment')}</a>}
+                <Link className="button-secondary" href={`/trips/${item.trip_id}/chat`}>{t('Open trip chat')}</Link>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+      {loading && <p className="inline-hint">Loading tickets…</p>}
+    </WorkspaceShell>
+  );
 }

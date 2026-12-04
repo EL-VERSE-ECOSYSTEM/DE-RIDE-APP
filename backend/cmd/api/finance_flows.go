@@ -502,13 +502,13 @@ func insertLedger(ctx context.Context, tx pgx.Tx, userID, key string, amount int
 	return id, err
 }
 
-func storeSignedReceipt(ctx context.Context, tx pgx.Tx, userID, kind, ledgerID string, claims map[string]any) error {
+func storeSignedReceipt(ctx context.Context, q tripWriter, userID, kind, ledgerID string, claims map[string]any) error {
 	signed, keyID, err := signReceiptClaims(claims)
 	if err != nil {
 		return err
 	}
 	claimBytes, _ := json.Marshal(claims)
 	signedBytes, _ := json.Marshal(signed)
-	_, err = tx.Exec(ctx, `INSERT INTO signed_receipts(user_id,ledger_entry_id,receipt_type,key_id,claims,signed_payload) VALUES($1,$2,$3,$4,$5::jsonb,$6)`, userID, ledgerID, kind, keyID, string(claimBytes), string(signedBytes))
+	_, err = q.Exec(ctx, `INSERT INTO signed_receipts(user_id,ledger_entry_id,receipt_type,key_id,claims,signed_payload) VALUES($1,$2,$3,$4,$5::jsonb,$6)`, userID, ledgerID, kind, keyID, string(claimBytes), string(signedBytes))
 	return err
 }

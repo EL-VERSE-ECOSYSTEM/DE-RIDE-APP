@@ -1,7 +1,8 @@
 services:
   - type: web
-    name: deride-api
+    name: de-ride-app
     runtime: docker
+    rootDir: .
     # The Dockerfile copies both backend/ and database/, so its context must be the repo root.
     dockerContext: .
     dockerfilePath: ./backend/Dockerfile
@@ -20,6 +21,8 @@ services:
         value: https://de-ride-app-ai.onrender.com
       - key: INTERNAL_AI_SHARED_SECRET
         sync: false
+      - key: REALTIME_NOTIFY_CHANNEL
+        value: deride_realtime
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS

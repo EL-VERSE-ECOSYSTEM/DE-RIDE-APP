@@ -1,18 +1,152 @@
 'use client';
 
-import {FormEvent, useEffect, useState} from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import {ArrowLeft, ArrowUpRight, Bot, Send, Sparkles, Wallet} from 'lucide-react';
-import {apiRequest} from '@/lib/api-client';
+import { ArrowRight, Bot, RefreshCw, Send, Sparkles, Volume2, Wallet } from 'lucide-react';
+import { AccountProfile, AIConnection, apiGet, apiPost, checkAIConnection } from '@/lib/api-client';
+import { useLanguage } from '@/components/language-provider';
+import type { Language } from '@/lib/translations';
+import { speakText } from '@/components/language-controls';
+import { WorkspaceShell } from '@/components/workspace-shell';
 
-type Profile={amebo_free_tokens:number;amebo_purchased_tokens:number;amebo_free_expires_at:string|null};
-const packs=[['PACK_23',23,4200],['PACK_50',50,6700],['PACK_75',75,8000],['PACK_100',100,10200]] as const;
-const money=(n:number)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN',maximumFractionDigits:0}).format(n);
-export default function AmeboPage(){
- const [profile,setProfile]=useState<Profile|null>(null),[message,setMessage]=useState(''),[language,setLanguage]=useState('PCM'),[reply,setReply]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[paymentMethod,setPaymentMethod]=useState<'WALLET'|'PAYSTACK'>('WALLET');
- async function load(){const r=await apiRequest('/me');const d=await r.json();if(!r.ok)throw new Error(d.message||d.error||'Token balance unavailable.');setProfile(d)}
- useEffect(()=>{void load().catch(e=>setError(e.message))},[]);
- async function send(e:FormEvent){e.preventDefault();if(!message.trim())return;setBusy(true);setError('');setReply('');try{const r=await apiRequest('/amebo/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,language,mode:'TEXT'})});const d=await r.json();if(!r.ok)throw new Error(d.message||d.error||'Amebo is unavailable.');setReply(d.reply);setMessage('');await load()}catch(e){setError(e instanceof Error?e.message:'Request failed.')}finally{setBusy(false)}}
- async function buy(id:string,tokens:number){setBusy(true);setError('');setNotice('');try{const r=await apiRequest('/amebo/tokens/buy',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({pack_id:id,payment_method:paymentMethod})});const d=await r.json();if(!r.ok)throw new Error(d.message||d.error||'Token purchase failed.');if(d.authorization_url){window.location.assign(d.authorization_url);return}setNotice(`${tokens} rollover tokens added to your balance.`);await load()}catch(e){setError(e instanceof Error?e.message:'Purchase failed.')}finally{setBusy(false)}}
- return <main className="wallet-page"><header className="wallet-top"><Link href="/passenger/explore" className="wallet-brand"><span>DR</span>DE <i>RIDE</i></Link><Link href="/passenger/explore" className="wallet-back"><ArrowLeft size={15}/> Dashboard</Link></header><div className="wallet-content"><div className="wallet-title"><span>AMEBO AI COMPANION</span><h1>Road gist, on demand</h1><p>Ask for travel tips, route stories, Nigerian trivia, or a quick breather between trips.</p></div>{error&&<div className="wallet-alert" role="alert">{error}{error.includes('BALANCE')&&<Link href="/wallet"> Fund wallet</Link>}</div>}{notice&&<div className="wallet-success" role="status">{notice}</div>}<div className="wallet-grid"><section className="wallet-fund-card"><div className="wallet-card-label"><Bot size={17}/> CHAT WITH AMEBO</div><div className="account-stat"><div><span>DAILY TOKENS</span><Sparkles size={17}/></div><strong>{profile?.amebo_free_tokens??'—'} free</strong><small>{profile?.amebo_purchased_tokens??0} rollover · resets at midnight WAT</small></div><label>Reply language<select value={language} onChange={e=>setLanguage(e.target.value)}><option value="PCM">Nigerian Pidgin</option><option value="EN">English</option><option value="YO">Yorùbá</option><option value="HA">Hausa</option><option value="IG">Igbo</option></select></label><form onSubmit={send}><label>Your message<textarea required maxLength={4000} rows={5} value={message} onChange={e=>setMessage(e.target.value)} placeholder="Ask Amebo something…"/></label><button className="wallet-fund-button" disabled={busy||!message.trim()}>{busy?'Please wait…':'Send · 1 token'}<Send size={15}/></button></form>{reply&&<article className="wallet-card"><b><Bot size={16}/> Amebo</b><p>{reply}</p></article>}</section><section className="wallet-card"><div className="wallet-card-label"><Wallet size={17}/> TOKEN PACKS</div><p>Purchased tokens do not expire. Choose your wallet or Paystack checkout.</p><nav className="wallet-presets"><button className={paymentMethod==='WALLET'?'selected':''} onClick={()=>setPaymentMethod('WALLET')}><Wallet size={14}/> Wallet</button><button className={paymentMethod==='PAYSTACK'?'selected':''} onClick={()=>setPaymentMethod('PAYSTACK')}>Paystack</button></nav><div className="subscription-grid">{packs.map(([id,tokens,price])=><article className="wallet-card subscription-card" key={id}><span className="account-kicker">ROLLOVER PACK</span><h2>{tokens} tokens</h2><strong>{money(price)}</strong><button className="wallet-primary" disabled={busy} onClick={()=>void buy(id,tokens)}>Buy with {paymentMethod}<ArrowUpRight size={15}/></button></article>)}</div><Link href="/wallet">Check wallet balance <ArrowUpRight size={14}/></Link></section></div></div></main>
+type Subscription = { plan_id: string; name: string; status: string } | null;
+type ChatResult = { reply: string; tokens_remaining_free: number; tokens_remaining_purchased: number; free_expires_at: string | null; token_cost: number };
+const packs = [
+  { id: 'PACK_23', tokens: 23, price: 4200 },
+  { id: 'PACK_50', tokens: 50, price: 6700 },
+  { id: 'PACK_75', tokens: 75, price: 8000 },
+  { id: 'PACK_100', tokens: 100, price: 10200 },
+] as const;
+const dailyGrants: Record<string, number> = { swift_pass: 25, executive_club: 40, pro_5k: 35, sovereign_60k: 50, passenger_lifetime: 50 };
+const money = (n: number) => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(n);
+
+export default function AmeboPage() {
+  const { language } = useLanguage();
+  const [profile, setProfile] = useState<AccountProfile | null>(null);
+  const [subscription, setSubscription] = useState<Subscription>(null);
+  const [message, setMessage] = useState('');
+  const [reply, setReply] = useState<ChatResult | null>(null);
+  const [replyLanguage, setReplyLanguage] = useState<Language>(language === 'YO' || language === 'HA' || language === 'IG' || language === 'PCM' ? language : 'PCM');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK'>('WALLET');
+  const [ai, setAI] = useState<AIConnection | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void checkAIConnection().then((result) => { if (alive) setAI(result); });
+    return () => { alive = false; };
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const [me, sub] = await Promise.all([apiGet<AccountProfile>('/me'), apiGet<{ subscription: Subscription }>('/subscriptions')]);
+      setProfile(me);
+      setSubscription(sub.subscription ?? null);
+      setError('');
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Amebo balances could not be loaded.');
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const dailyGrant = useMemo(() => (subscription?.plan_id ? dailyGrants[subscription.plan_id] ?? 10 : 10), [subscription]);
+
+  async function send(event: React.FormEvent) {
+    event.preventDefault();
+    if (!message.trim() || busy) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await apiPost<ChatResult>('/amebo/chat', { message: message.trim(), mode: 'TEXT', language: replyLanguage });
+      setReply(result);
+      setMessage('');
+      await load();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Amebo could not answer right now.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function buy(id: string, tokens: number) {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await apiPost<{ authorization_url?: string; status: string }>('/amebo/tokens/buy', { pack_id: id, payment_method: paymentMethod }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
+      if (result.authorization_url) {
+        setNotice('Paystack checkout opened in a secure window. Your tokens arrive after payment settles.');
+        window.open(result.authorization_url, '_blank', 'noopener,noreferrer');
+      } else {
+        setNotice(`${tokens} rollover tokens were added to your balance.`);
+        await load();
+      }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Token purchase failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <WorkspaceShell title="Amebo AI companion" subtitle="Road gist, travel answers and Nigerian stories in five languages." backHref="/dashboard" role={profile?.active_role}>
+      {error && <p className="inline-error" role="alert">{error}{/TOKENS|WALLET_BALANCE/.test(error) && <><br /><Link href="/wallet" style={{ color: '#9fe8e2' }}>Fund your wallet</Link></>}</p>}
+      {notice && <p className="inline-success" role="status">{notice}</p>}
+
+      <div className="stat-grid">
+        <article className="stat-card"><span>Daily free tokens</span><strong>{profile?.amebo_free_tokens ?? '—'} / {dailyGrant}</strong><small>{profile?.amebo_free_expires_at ? `Resets ${new Date(profile.amebo_free_expires_at).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' })} WAT` : 'Resets at 11:59 PM WAT'}</small></article>
+        <article className="stat-card"><span>Purchased rollover</span><strong>{profile?.amebo_purchased_tokens ?? 0}</strong><small>Used after daily free tokens</small></article>
+        <article className="stat-card"><span>Active plan</span><strong style={{ fontSize: 14 }}>{subscription?.name ?? 'Free'}</strong><small>{subscription?.status ?? 'No paid plan'}</small></article>
+        <article className="stat-card"><span>Voice mode</span><strong style={{ fontSize: 14, color: '#f5c46c' }}>Not enabled</strong><small>Amebo accepts text in this backend</small></article>
+        <article className="stat-card">
+          <span>AI service</span>
+          <strong style={{ fontSize: 14, color: ai === null ? undefined : ai.online ? '#69d3a9' : '#ff9f96' }}>
+            {ai === null ? 'Checking…' : ai.online ? 'Online' : 'Unavailable'}
+          </strong>
+          <small>{ai === null ? 'Connecting to the Amebo service' : ai.online ? (ai.providerConfigured === false ? 'Service reachable · model key missing' : 'Live Amebo provider connected') : 'Replies may be temporarily unavailable'}</small>
+        </article>
+      </div>
+
+      <div className="split-view" style={{ marginTop: 16 }}>
+        <section className="surface-card">
+          <div className="workspace-pagehead"><div><span className="eyebrow">CHAT WITH AMEBO</span><h2>Ask anything</h2><p>Each message costs one token. Free daily tokens are spent before purchased rollover tokens.</p></div><button type="button" className="button-secondary" onClick={() => void load()}><RefreshCw size={15} /> Refresh balance</button></div>
+          <label className="field" style={{ marginTop: 14 }}><span>Reply language</span><select value={replyLanguage} onChange={(event) => setReplyLanguage(event.target.value as Language)}><option value="PCM">Nigerian Pidgin</option><option value="EN">English</option><option value="YO">Yorùbá</option><option value="HA">Hausa</option><option value="IG">Igbo</option></select></label>
+          <form style={{ display: 'grid', gap: 10, marginTop: 12 }} onSubmit={(event) => void send(event)}>
+            <label className="field"><span>Your message</span><textarea required maxLength={4000} rows={5} value={message} placeholder="Ask Amebo for route advice, road gist or a quick story…" onChange={(event) => setMessage(event.target.value)} /></label>
+            <button type="submit" className="button-primary" disabled={busy || !message.trim()}>{busy ? 'Asking Amebo…' : <><Send size={15} /> Send · 1 token</>}</button>
+          </form>
+          {reply && (
+            <article className="amebo-reply" style={{ marginTop: 14 }}>
+              <span><Bot size={13} /> Amebo replied</span>
+              <p>{reply.reply}</p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <button type="button" className="button-secondary" onClick={() => speakText(reply.reply, replyLanguage)}><Volume2 size={14} /> Read aloud</button>
+                <small style={{ color: '#7f959c' }}>{reply.tokens_remaining_free} free · {reply.tokens_remaining_purchased} rollover remaining</small>
+              </div>
+            </article>
+          )}
+          <p style={{ marginTop: 12, color: '#7f959c', fontSize: 9, lineHeight: 1.6 }}>Amebo replies are generated live and are not kept as a server-side chat history. Copy anything you want to keep. Voice input and audio billing are not exposed by the current API.</p>
+        </section>
+
+        <aside className="surface-card">
+          <div className="workspace-pagehead"><div><span className="eyebrow">ROLLOVER TOKENS</span><h2>Top up</h2><p>Purchased tokens never expire and are used after your daily grant.</p></div></div>
+          <div className="network-pills" style={{ marginTop: 12 }}>
+            <button type="button" className={paymentMethod === 'WALLET' ? 'is-active' : ''} onClick={() => setPaymentMethod('WALLET')}><Wallet size={14} /> Wallet</button>
+            <button type="button" className={paymentMethod === 'PAYSTACK' ? 'is-active' : ''} onClick={() => setPaymentMethod('PAYSTACK')}>Paystack</button>
+          </div>
+          <div className="token-grid" style={{ marginTop: 14 }}>
+            {packs.map((pack) => (
+              <article className="token-card" key={pack.id}>
+                <span className="eyebrow">{pack.id.replace('PACK_', '')} TOKENS</span>
+                <strong>{pack.tokens}</strong>
+                <small>{money(pack.price)} · one-time purchase</small>
+                <button type="button" className="button-secondary" disabled={busy} onClick={() => void buy(pack.id, pack.tokens)}>Buy with {paymentMethod} <ArrowRight size={14} /></button>
+              </article>
+            ))}
+          </div>
+          <Link className="button-secondary" style={{ marginTop: 14 }} href="/wallet">Check wallet balance <ArrowRight size={14} /></Link>
+        </aside>
+      </div>
+    </WorkspaceShell>
+  );
 }

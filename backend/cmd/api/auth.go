@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -56,6 +57,15 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 		}
 		if len(os.Getenv("JWT_ACCESS_SECRET")) < 32 || len(os.Getenv("JWT_REFRESH_SECRET")) < 32 {
 			return c.Status(503).JSON(errJSON("ERR_AUTH_NOT_CONFIGURED"))
+		}
+		registrationHash := authEmailHash(body.Email, os.Getenv("JWT_ACCESS_SECRET"))
+		var registrationAttempts int
+		var registrationWindow time.Time
+		if err := db.QueryRow(c.UserContext(), `INSERT INTO auth_registration_attempts(email_hash,window_started_at,attempt_count) VALUES($1,now(),1) ON CONFLICT(email_hash) DO UPDATE SET window_started_at=CASE WHEN auth_registration_attempts.window_started_at<=now()-interval '1 hour' THEN now() ELSE auth_registration_attempts.window_started_at END,attempt_count=CASE WHEN auth_registration_attempts.window_started_at<=now()-interval '1 hour' THEN 1 ELSE auth_registration_attempts.attempt_count+1 END RETURNING attempt_count,window_started_at`, registrationHash).Scan(&registrationAttempts, &registrationWindow); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		if registrationAttempts > 3 {
+			return c.Status(429).JSON(fiber.Map{"error": "ERR_OTP_REQUEST_RATE_LIMITED", "message": "too many verification requests; try again later", "retry_after_seconds": retryAfterSeconds(registrationWindow, time.Hour)})
 		}
 		digest, err := hashPassword(body.Password)
 		if err != nil {
@@ -157,13 +167,37 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 			return c.Status(400).JSON(errJSON("ERR_INVALID_REQUEST"))
 		}
 		body.Email = strings.ToLower(strings.TrimSpace(body.Email))
+		secret := os.Getenv("JWT_ACCESS_SECRET")
+		if len(secret) < 32 {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_NOT_CONFIGURED"))
+		}
+		emailHash := authEmailHash(body.Email, secret)
+		var attempts int
+		var loginWindow time.Time
+		if err := db.QueryRow(c.UserContext(), `INSERT INTO auth_login_attempts(email_hash,window_started_at,attempt_count) VALUES($1,now(),1) ON CONFLICT(email_hash) DO UPDATE SET window_started_at=CASE WHEN auth_login_attempts.window_started_at<=now()-interval '15 minutes' THEN now() ELSE auth_login_attempts.window_started_at END,attempt_count=CASE WHEN auth_login_attempts.window_started_at<=now()-interval '15 minutes' THEN 1 ELSE auth_login_attempts.attempt_count+1 END RETURNING attempt_count,window_started_at`, emailHash).Scan(&attempts, &loginWindow); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		if attempts > 10 {
+			return c.Status(429).JSON(fiber.Map{"error": "ERR_LOGIN_RATE_LIMITED", "message": "too many sign-in attempts; try again later", "retry_after_seconds": retryAfterSeconds(loginWindow, 15*time.Minute)})
+		}
 		var id, digest, role string
 		var verified bool
-		if err := db.QueryRow(c.UserContext(), `SELECT id,password_hash,active_role,email_verified FROM users WHERE email=$1`, body.Email).Scan(&id, &digest, &role, &verified); err != nil || !verifyPassword(body.Password, digest) {
+		err := db.QueryRow(c.UserContext(), `SELECT id,password_hash,active_role,email_verified FROM users WHERE email=$1`, body.Email).Scan(&id, &digest, &role, &verified)
+		if errors.Is(err, pgx.ErrNoRows) {
+			burnPasswordCheck(body.Password)
+			return c.Status(401).JSON(errJSON("ERR_INVALID_CREDENTIALS"))
+		}
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		if !verifyPassword(body.Password, digest) {
 			return c.Status(401).JSON(errJSON("ERR_INVALID_CREDENTIALS"))
 		}
 		if !verified {
 			return c.Status(403).JSON(errJSON("ERR_EMAIL_NOT_VERIFIED"))
+		}
+		if _, err := db.Exec(c.UserContext(), `DELETE FROM auth_login_attempts WHERE email_hash=$1`, emailHash); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
 		}
 		return issueToken(c, id, role, db)
 	})
@@ -254,6 +288,33 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 		}
 		return c.JSON(fiber.Map{"status": "SIGNED_OUT"})
 	})
+}
+
+func authEmailHash(email, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func retryAfterSeconds(windowStart time.Time, window time.Duration) int {
+	seconds := int(time.Until(windowStart.Add(window)).Seconds())
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
+}
+
+func burnPasswordCheck(password string) {
+	// Keep unknown-account failures close to the Argon2 cost of known accounts
+	// so login response times reveal less information about registered emails.
+	_, _ = argon2.IDKey([]byte(password), []byte("DE-RIDE-login-placeholder"), 3, 64*1024, 2, 32), error(nil)
+}
+
+func pruneAuthLoginAttempts(db *pgxpool.Pool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = db.Exec(ctx, `DELETE FROM auth_login_attempts WHERE window_started_at<now()-interval '24 hours'`)
+	_, _ = db.Exec(ctx, `DELETE FROM auth_registration_attempts WHERE window_started_at<now()-interval '24 hours'`)
 }
 
 func issueToken(c *fiber.Ctx, userID, role string, db *pgxpool.Pool) error {
@@ -384,7 +445,7 @@ func normalizeNigerianPhone(value string) string {
 	return ""
 }
 
-func sendOTP(to, code string) error {
+func sendTransactionalEmail(to, subject, body string) error {
 	host := os.Getenv("SMTP_HOST")
 	user := os.Getenv("SMTP_USER")
 	pass := os.Getenv("SMTP_PASS")
@@ -434,9 +495,15 @@ func sendOTP(to, code string) error {
 	if fromEmail == "" {
 		fromEmail = user
 	}
-	message := fmt.Sprintf("From: %s <%s>\r\nTo: %s\r\nSubject: Your DE RIDE verification code\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYour verification code is %s. It expires in %d minutes. If you did not request it, ignore this email.\r\n", fromName, fromEmail, to, code, envInt32("OTP_EXPIRY_MINUTES", 10))
+	// Subjects are server-controlled constants, never user input.
+	message := fmt.Sprintf("From: %s <%s>\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", fromName, fromEmail, to, subject, body)
 	if _, err = writer.Write([]byte(message)); err != nil {
 		return err
 	}
 	return writer.Close()
+}
+
+func sendOTP(to, code string) error {
+	body := fmt.Sprintf("Your verification code is %s. It expires in %d minutes. If you did not request it, ignore this email.", code, envInt32("OTP_EXPIRY_MINUTES", 10))
+	return sendTransactionalEmail(to, "Your DE RIDE verification code", body)
 }

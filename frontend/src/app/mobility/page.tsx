@@ -1,2 +1,5 @@
-import {RiderJobs} from '@/components/rider-jobs';
-export default function Mobility(){return <RiderJobs mode="PASSENGER"/>}
+import { RiderWorkspace } from '@/components/rider-workspace';
+
+export default function Mobility() {
+  return <RiderWorkspace mode="PASSENGER" />;
+}

@@ -2,6 +2,7 @@ import os
 from typing import Annotated
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.safety.content_filter import is_safe
@@ -9,6 +10,21 @@ from app.services.groq_service import generate
 from app.services.persona_engine import system_prompt
 
 app = FastAPI(title="DE RIDE Amebo AI", version="1.0.0")
+
+# The web client probes `/healthz` directly from the browser. Chat and voice
+# routes still require the server-only internal secret, so CORS does not widen
+# access to the model.
+_allowed_origins = [
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 
 class ChatRequest(BaseModel):

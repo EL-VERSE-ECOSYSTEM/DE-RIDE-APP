@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: deride-ai
+    name: de-ride-app-ai
     runtime: docker
     rootDir: ai
     dockerfilePath: ./Dockerfile
@@ -9,4 +9,6 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: INTERNAL_AI_SHARED_SECRET
+        sync: false
+      - key: ALLOWED_ORIGINS
         sync: false

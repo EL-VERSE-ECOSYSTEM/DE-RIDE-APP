@@ -1,3 +1,5 @@
-import { AppDashboard } from '@/components/app-dashboard';
-import { RiderJobs } from '@/components/rider-jobs';
-export default function Biker(){return <><AppDashboard requiredRole="BIKER"/><RiderJobs mode="BIKER"/></>}
+import { RiderWorkspace } from '@/components/rider-workspace';
+
+export default function BikerRadar() {
+  return <RiderWorkspace mode="BIKER" />;
+}

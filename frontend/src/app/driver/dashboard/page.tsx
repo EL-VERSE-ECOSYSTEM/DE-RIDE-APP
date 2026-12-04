@@ -1,2 +1,5 @@
-import { AppDashboard } from '@/components/app-dashboard';
-export default function Driver(){return <AppDashboard requiredRole="DRIVER"/>}
+import { RoleConsole } from '@/components/role-console';
+
+export default function DriverDashboard() {
+  return <RoleConsole requiredRole="DRIVER" variant="driver" />;
+}

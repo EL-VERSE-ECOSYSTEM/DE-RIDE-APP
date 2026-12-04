@@ -1,19 +1,280 @@
 'use client';
 
-import {FormEvent, useMemo, useState} from 'react';
+import { FormEvent, useState } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
-import {useParams} from 'next/navigation';
-import {ArrowLeft,ArrowRight,Check,CheckCircle2,Eye,EyeOff,LockKeyhole,ShieldCheck,TriangleAlert,UserRound,Mail,Phone,MapPin} from 'lucide-react';
+import { useParams } from 'next/navigation';
+import { ArrowLeft, ArrowRight, Bike, Building2, BusFront, Check, CheckCircle2, ClipboardList, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, MapPin, Package, Phone, ShieldCheck, TriangleAlert, UserRound } from 'lucide-react';
+import { AuthShell } from '@/components/auth-shell';
+import { useLanguage } from '@/components/language-provider';
+import { ApiError, apiPost, fetchProfile, saveSession } from '@/lib/api-client';
+import { languages, type Language } from '@/lib/translations';
+import { languageNames } from '@/components/language-controls';
+import { destinationForRole } from '@/lib/workspace-nav';
 
-const API=(process.env.NEXT_PUBLIC_API_BASE_URL||'http://localhost:8080/api/v1').replace(/\/$/,'');
-const ROLE_INFO:Record<string,{code:string;title:string;detail:string;icon:string}>={passenger:{code:'PASSENGER',title:'Passenger',detail:'Find parks, book seats, and keep your trip details together.',icon:'P'},driver:{code:'DRIVER',title:'Bus driver',detail:'Request a driver workspace for approved vehicles and trips.',icon:'D'},biker:{code:'BIKER',title:'Biker',detail:'Request rider access for passenger trips and last-mile journeys.',icon:'B'},'dispatch-rider':{code:'DISPATCH_RIDER',title:'Dispatch rider',detail:'Request rider access for parcel pickup and delivery work.',icon:'R'},dispatcher:{code:'DISPATCHER',title:'Dispatcher',detail:'Request terminal or trip operations access.',icon:'T'},'park-operator':{code:'PARK_OPERATOR',title:'Park operator',detail:'Request a terminal operations workspace for your park.',icon:'O'}};
-const destination:Record<string,string>={PASSENGER:'/passenger/explore',DRIVER:'/passenger/explore',BIKER:'/passenger/explore',DISPATCH_RIDER:'/passenger/explore',DISPATCHER:'/passenger/explore',PARK_OPERATOR:'/passenger/explore'};
-export default function RoleRegistrationPage(){
-  const params=useParams<{role:string}>();const role=Array.isArray(params.role)?params.role[0]:params.role;const info=ROLE_INFO[role];
-  const[step,setStep]=useState(1);const[name,setName]=useState('');const[email,setEmail]=useState('');const[phone,setPhone]=useState('');const[password,setPassword]=useState('');const[confirm,setConfirm]=useState('');const[language,setLanguage]=useState('EN');const[gpsOptIn,setGpsOptIn]=useState(false);const[terms,setTerms]=useState(false);const[privacy,setPrivacy]=useState(false);const[otp,setOtp]=useState('');const[showPassword,setShowPassword]=useState(false);const[busy,setBusy]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');const[verified,setVerified]=useState(false);
-  const stepTitle=useMemo(()=>step===1?'Your details':step===2?'Secure your account':'Verify your email',[step]);
-  async function submit(event:FormEvent<HTMLFormElement>){event.preventDefault();setError('');setNotice('');if(!info)return;if(step===1){setStep(2);return}setBusy(true);try{if(step===2){if(password!==confirm)throw new Error('The passwords do not match.');if(!terms||!privacy)throw new Error('Accept the Terms and Privacy notice to continue.');const response=await fetch(`${API}/auth/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,email,phone_number:phone,password,role:info.code,language_pref:language,gps_opt_in:gpsOptIn,terms_accepted:terms,privacy_accepted:privacy})});const result=await response.json();if(!response.ok)throw new Error(result.message||result.error||'We could not create this account.');setStep(3);setNotice(`A six-digit code was sent to ${email}. It expires in 10 minutes.`);return}const response=await fetch(`${API}/auth/verify-otp`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,code:otp})});const result=await response.json();if(!response.ok)throw new Error(result.message||result.error||'That code is invalid or has expired.');sessionStorage.setItem('deride_access_token',result.access_token);sessionStorage.setItem('deride_refresh_token',result.refresh_token);setVerified(true)}catch(e){setError(e instanceof Error?e.message:'We could not finish registration. Try again.')}finally{setBusy(false)}}
-  if(!info)return <main className="register-page"><div className="register-card"><Image src="/icons/deride.svg" alt="DE RIDE" width={48} height={48}/><h1>Choose a registration</h1><p>This account type is unavailable. Select a role to continue.</p><Link className="register-primary" href="/login">Return to sign in <ArrowRight size={16}/></Link></div></main>;
-  return <main className="register-page"><header className="register-top"><Link href="/" className="register-brand"><Image src="/icons/deride.svg" alt="DE RIDE" width={42} height={42}/><span>DE <i>RIDE</i><small>MOVE WITH CONFIDENCE</small></span></Link><Link className="register-signin" href="/login">Already registered? <b>Sign in</b></Link></header><section className="register-layout"><aside className="register-aside"><span className="register-role-emblem">{info.icon}</span><span className="register-kicker">ROLE REGISTRATION</span><h1>Create your<br/><em>{info.title}</em> account.</h1><p>{info.detail}</p><div className="register-trust"><span><ShieldCheck size={17}/> Email verification required</span><span><LockKeyhole size={17}/> Password protected account</span><span><MapPin size={17}/> Location sharing stays off until you opt in</span></div></aside><section className="register-panel"><div className="register-progress"><div><span>STEP {step} OF 3</span><b>{stepTitle}</b></div><div className="register-progress-track"><i style={{width:`${step*33.333}%`}}/></div><div className="register-step-labels"><span className={step>=1?'current':''}>Details</span><span className={step>=2?'current':''}>Security</span><span className={step>=3?'current':''}>Verify</span></div></div>{verified?<div className="register-complete"><span><CheckCircle2 size={30}/></span><h2>Email verified</h2><p>Your account is ready. {info.code==='PASSENGER'?'You can now explore trips and parks.':'Your '+info.title.toLowerCase()+' access request will be reviewed before operational tools are enabled.'}</p><Link className="register-primary" href={destination[info.code]}>Continue to DE RIDE <ArrowRight size={16}/></Link></div>:<form className="register-form" onSubmit={submit}><div className="register-form-heading"><span>{info.title.toUpperCase()} PROFILE</span><h2>{stepTitle}</h2><p>{step===1?'Start with the contact details for this profile.':step===2?'Choose a strong password and your account preferences.':`Enter the code sent to ${email}.`}</p></div>{step===1&&<><label><span><UserRound size={15}/> Full name</span><input required autoComplete="name" maxLength={120} value={name} onChange={e=>setName(e.target.value)} placeholder="Name as it appears on your ID"/></label><label><span><Mail size={15}/> Email address</span><input required type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label><label><span><Phone size={15}/> Mobile number</span><input required type="tel" autoComplete="tel" minLength={10} maxLength={18} value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+234 801 234 5678"/></label></>}{step===2&&<><label><span><LockKeyhole size={15}/> Password</span><span className="register-password"><input required type={showPassword?'text':'password'} minLength={10} maxLength={128} autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 10 characters"/><button type="button" aria-label={showPassword?'Hide password':'Show password'} onClick={()=>setShowPassword(!showPassword)}>{showPassword?<EyeOff size={17}/>:<Eye size={17}/>}</button></span><small>Use 10–128 characters.</small></label><label><span><LockKeyhole size={15}/> Confirm password</span><input required type="password" minLength={10} maxLength={128} autoComplete="new-password" value={confirm} onChange={e=>setConfirm(e.target.value)} placeholder="Enter the same password again"/></label><label><span>Preferred language</span><select value={language} onChange={e=>setLanguage(e.target.value)}><option value="EN">English</option><option value="YO">Yorùbá</option><option value="HA">Hausa</option><option value="IG">Igbo</option><option value="PCM">Nigerian Pidgin</option></select></label><label className="register-check"><input type="checkbox" checked={gpsOptIn} onChange={e=>setGpsOptIn(e.target.checked)}/><span><b>Allow trip location sharing (optional)</b><small>If enabled later for an active trip, GPS uses your phone’s battery and mobile data. You can change this in Settings.</small></span></label><label className="register-check"><input required type="checkbox" checked={terms} onChange={e=>setTerms(e.target.checked)}/><span>I agree to the <Link href="/terms" target="_blank">Terms of service</Link>.</span></label><label className="register-check"><input required type="checkbox" checked={privacy} onChange={e=>setPrivacy(e.target.checked)}/><span>I have read the <Link href="/privacy" target="_blank">Privacy notice</Link>.</span></label></>}{step===3&&<label><span><ShieldCheck size={15}/> Six-digit email code</span><input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="000000" className="register-otp" autoComplete="one-time-code"/></label>}{notice&&step===3&&<div className="register-notice"><Mail size={17}/><span>{notice}</span></div>}{error&&<div className="premium-feedback is-error" role="alert"><TriangleAlert size={19}/><span><b>We couldn’t continue</b><small>{error}</small></span></div>}<div className="register-actions">{step>1&&<button type="button" className="register-back" onClick={()=>{setError('');setStep(step-1)}}><ArrowLeft size={16}/> Back</button>}<button className="register-primary" disabled={busy}>{busy?'Working securely…':step===3?'Verify email':step===2?'Create account':'Continue'} {!busy&&<ArrowRight size={16}/>}</button></div></form>}<footer className="register-footer"><span><Check size={14}/> Your information is encrypted in transit</span><Link href="/login">Sign in instead</Link><nav aria-label="Register for a role">{[['passenger','Passenger'],['driver','Driver'],['biker','Biker'],['dispatcher','Dispatcher'],['park-operator','Park operator']].map(([path,label])=><Link key={path} href={`/register/${path}`}>{label}</Link>)}</nav></footer></section></section></main>
+type TokenResponse = { access_token: string; refresh_token: string; active_role: string };
+
+const ROLE_INFO: Record<string, { code: string; titleKey: string; introKey: string; icon: React.ReactNode }> = {
+  passenger: { code: 'PASSENGER', titleKey: 'Passenger', introKey: 'Passenger intro', icon: <UserRound size={22} /> },
+  driver: { code: 'DRIVER', titleKey: 'Bus driver', introKey: 'Bus driver intro', icon: <BusFront size={22} /> },
+  biker: { code: 'BIKER', titleKey: 'Biker', introKey: 'Biker intro', icon: <Bike size={22} /> },
+  'dispatch-rider': { code: 'DISPATCH_RIDER', titleKey: 'Dispatch rider', introKey: 'Dispatch rider intro', icon: <Package size={22} /> },
+  dispatcher: { code: 'DISPATCHER', titleKey: 'Dispatcher', introKey: 'Dispatcher intro', icon: <ClipboardList size={22} /> },
+  'park-operator': { code: 'PARK_OPERATOR', titleKey: 'Park operator', introKey: 'Park operator intro', icon: <Building2 size={22} /> },
+};
+
+const roleLinks = [
+  ['passenger', 'Passenger'], ['driver', 'Driver'], ['biker', 'Biker'],
+  ['dispatch-rider', 'Dispatch rider'], ['dispatcher', 'Dispatcher'], ['park-operator', 'Park operator'],
+] as const;
+
+/** Accept the formats Nigerians actually type and store one canonical value. */
+function normalizePhone(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('234')) return `+${digits}`;
+  if (digits.startsWith('0')) return `+234${digits.slice(1)}`;
+  return `+234${digits}`;
+}
+
+export default function RoleRegistrationPage() {
+  const params = useParams<{ role: string }>();
+  const role = Array.isArray(params.role) ? params.role[0] : params.role;
+  const info = ROLE_INFO[role];
+  const { t, setLanguage } = useLanguage();
+
+  const [step, setStep] = useState(1);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [language, setSelectedLanguage] = useState<Language>('EN');
+  const [gpsOptIn, setGpsOptIn] = useState(false);
+  const [terms, setTerms] = useState(false);
+  const [privacy, setPrivacy] = useState(false);
+  const [feePolicy, setFeePolicy] = useState(false);
+  const [otp, setOtp] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [verified, setVerified] = useState(false);
+
+  if (!info) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-shell__panel">
+          <div className="auth-shell__card">
+            <h1>{t('Choose a registration')}</h1>
+            <p>{t('This account type is unavailable. Select a role to continue.')}</p>
+            <Link className="auth-button auth-button--primary" href="/login">{t('Return to sign in')} <ArrowRight size={16} /></Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  const stepTitle = step === 1 ? t('Your details') : step === 2 ? t('Secure your account') : t('Verify your email');
+
+  function validateStep(): string {
+    if (step === 1) {
+      if (name.trim().length < 2) return t('Name is required');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return t('Enter a valid email');
+      if (phone.replace(/\D/g, '').length < 10) return t('Enter a valid phone');
+      return '';
+    }
+    if (step === 2) {
+      if (password.length < 10 || password.length > 128) return t('Use 10–128 characters.');
+      if (password !== confirm) return t('Passwords do not match');
+      if (!terms || !privacy || !feePolicy) return t('Accept the policies to continue');
+      return '';
+    }
+    return otp.length === 6 ? '' : t('Enter the six-digit code');
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const validationError = validateStep();
+    if (validationError) { setError(validationError); return; }
+    setError('');
+    setBusy(true);
+
+    try {
+      if (step === 1) { setStep(2); return; }
+
+      if (step === 2) {
+        setLanguage(language);
+        sessionStorage.setItem('deride_pending_email', email.trim().toLowerCase());
+        const result = await apiPost<{ status: string; expires_in_seconds: number }>('/auth/register', {
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          phone_number: normalizePhone(phone),
+          password,
+          role: info.code,
+          language_pref: language,
+          gps_opt_in: gpsOptIn,
+          terms_accepted: terms,
+          privacy_accepted: privacy,
+        });
+        setNotice(t('A six-digit code was sent to {email}. It expires in 10 minutes.', { email: email.trim().toLowerCase() }) || `Code sent (${result.expires_in_seconds}s).`);
+        setStep(3);
+        return;
+      }
+
+      const tokens = await apiPost<TokenResponse>('/auth/verify-otp', {
+        email: email.trim().toLowerCase(),
+        code: otp,
+      });
+      saveSession(tokens);
+      sessionStorage.removeItem('deride_pending_email');
+      const profile = await fetchProfile();
+      if (profile?.language_pref && languages.includes(profile.language_pref as Language)) {
+        setLanguage(profile.language_pref as Language);
+      }
+      setVerified(true);
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : t('We could not finish registration. Try again.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const shell = (
+    <AuthShell
+      eyebrow={t('Role registration')}
+      title={<>Create your<br /><em>{t(info.titleKey)}</em> account.</>}
+      description={t(info.introKey)}
+      points={[
+        { icon: <Mail size={17} />, label: t('Email verification required') },
+        { icon: <LockKeyhole size={17} />, label: t('Password protected account') },
+        { icon: <MapPin size={17} />, label: t('Location sharing stays off until you opt in') },
+      ]}
+      backLabel={t('Back to DE RIDE')}
+      cardEyebrow={`${t(info.titleKey)} · ${t('Profile')}`}
+      cardTitle={verified ? t('Email verified') : stepTitle}
+      cardDescription={verified ? t('Your account is ready.') : step === 1
+        ? t('Start with the contact details for this profile.')
+        : step === 2
+          ? t('Choose a strong password and your account preferences.')
+          : t('Enter the six-digit code sent to {email}.', { email: email.trim().toLowerCase() })}
+      footer={<><span><Check size={14} />{t('Your information is encrypted in transit')}</span><Link href="/login">{t('Sign in instead')}</Link></>}
+    >
+      {verified ? (
+        <div className="auth-complete">
+          <span><CheckCircle2 size={30} /></span>
+          <h3>{t('Email verified')}</h3>
+          <p>
+            {t('Your account is ready.')}{' '}
+            {info.code === 'PASSENGER' ? t('Passenger ready') : t('Operational ready')}
+          </p>
+          <Link className="auth-button auth-button--primary" href={destinationForRole(info.code)}>
+            {t('Continue to DE RIDE')} <ArrowRight size={16} />
+          </Link>
+        </div>
+      ) : (
+        <>
+          <div className="auth-progress" aria-label={t('Step {n} of 3', { n: step })}>
+            <div className="auth-progress__meta"><span>{t('Step {n} of 3', { n: step })}</span><b>{stepTitle}</b></div>
+            <div className="auth-progress__track"><i style={{ width: `${step * 33.333}%` }} /></div>
+            <div className="auth-progress__labels">
+              <span className={step >= 1 ? 'is-current' : ''}>{t('Details')}</span>
+              <span className={step >= 2 ? 'is-current' : ''}>{t('Security')}</span>
+              <span className={step >= 3 ? 'is-current' : ''}>{t('Verify')}</span>
+            </div>
+          </div>
+
+          <form onSubmit={submit} className="auth-form" noValidate>
+            {step === 1 && (
+              <>
+                <label className="auth-field">
+                  <span className="auth-field__label"><UserRound size={15} />{t('Full name')}</span>
+                  <input required autoComplete="name" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder={t('Name as it appears on your ID')} />
+                </label>
+                <label className="auth-field">
+                  <span className="auth-field__label"><Mail size={15} />{t('Email address')}</span>
+                  <input required type="email" inputMode="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+                </label>
+                <label className="auth-field">
+                  <span className="auth-field__label"><Phone size={15} />{t('Mobile number')}</span>
+                  <input required type="tel" inputMode="tel" autoComplete="tel" minLength={10} maxLength={18} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder={t('+234 801 234 5678')} />
+                  <small>{t('Nigerian numbers are stored in +234 format.')}</small>
+                </label>
+              </>
+            )}
+
+            {step === 2 && (
+              <>
+                <label className="auth-field">
+                  <span className="auth-field__label"><LockKeyhole size={15} />{t('Password')}</span>
+                  <span className="auth-password-wrap">
+                    <input required type={showPassword ? 'text' : 'password'} minLength={10} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t('At least 10 characters')} />
+                    <button type="button" aria-label={showPassword ? t('Hide password') : t('Show password')} onClick={() => setShowPassword((value) => !value)}>
+                      {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    </button>
+                  </span>
+                  <small>{t('Use 10–128 characters.')}</small>
+                </label>
+                <label className="auth-field">
+                  <span className="auth-field__label"><LockKeyhole size={15} />{t('Confirm password')}</span>
+                  <input required type="password" minLength={10} maxLength={128} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder={t('Enter the same password again')} />
+                </label>
+                <label className="auth-field">
+                  <span className="auth-field__label">{t('Preferred language')}</span>
+                  <select className="auth-field__control" value={language} onChange={(event) => {
+                    const next = event.target.value as Language;
+                    setSelectedLanguage(next);
+                    setLanguage(next);
+                  }}>
+                    {languages.map((code) => <option key={code} value={code}>{languageNames[code]}</option>)}
+                  </select>
+                </label>
+                <label className="auth-check">
+                  <input type="checkbox" checked={gpsOptIn} onChange={(event) => setGpsOptIn(event.target.checked)} />
+                  <span><b>{t('Allow trip location sharing (optional)')}</b><small>{t('GPS hint')}</small></span>
+                </label>
+                <label className="auth-check">
+                  <input required type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} />
+                  <span><Link href="/terms" target="_blank">{t('I agree to the Terms of service.')}</Link></span>
+                </label>
+                <label className="auth-check">
+                  <input required type="checkbox" checked={privacy} onChange={(event) => setPrivacy(event.target.checked)} />
+                  <span><Link href="/privacy" target="_blank">{t('I have read the Privacy notice.')}</Link></span>
+                </label>
+                <label className="auth-check">
+                  <input required type="checkbox" checked={feePolicy} onChange={(event) => setFeePolicy(event.target.checked)} />
+                  <span>{t('I understand the ₦20 DE RIDE fee and payment processing fees are non-refundable.')} <Link href="/refund-policy" target="_blank">{t('Refund policy')}</Link></span>
+                </label>
+              </>
+            )}
+
+            {step === 3 && (
+              <label className="auth-field">
+                <span className="auth-field__label"><ShieldCheck size={15} />{t('Six-digit email code')}</span>
+                <input className="auth-otp" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" autoComplete="one-time-code" />
+              </label>
+            )}
+
+            {notice && step === 3 && <div className="auth-feedback is-success" role="status"><Mail size={18} /><span><small>{notice}</small></span></div>}
+            {error && <div className="auth-feedback is-error" role="alert" aria-live="polite"><TriangleAlert size={19} /><span><b>{t('We couldn’t continue')}</b><small>{error}</small></span></div>}
+
+            <div className="auth-actions">
+              {step > 1 && <button type="button" className="auth-button auth-button--ghost" onClick={() => { setError(''); setStep(step - 1); }}><ArrowLeft size={16} />{t('Back')}</button>}
+              <button className="auth-button auth-button--primary" disabled={busy} type="submit">
+                {busy ? <LoaderCircle size={16} className="auth-spin" /> : <ArrowRight size={16} />}
+                {busy
+                  ? step === 3 ? t('Verifying…') : t('Creating account…')
+                  : step === 3 ? t('Verify email') : step === 2 ? t('Create account') : t('Continue')}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+
+      <nav className="auth-role-nav" aria-label={t('Choose a registration')}>
+        {roleLinks.map(([path, label]) => <Link key={path} href={`/auth/register/${path}`} aria-current={path === role ? 'page' : undefined}>{t(label)}</Link>)}
+      </nav>
+    </AuthShell>
+  );
+
+  return shell;
 }

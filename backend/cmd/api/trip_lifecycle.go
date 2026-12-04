@@ -66,19 +66,63 @@ func registerTripLifecycleRoutes(secure fiber.Router, db *pgxpool.Pool) {
 	})
 	secure.Post("/trips/:tripID/arrive", func(c *fiber.Ctx) error {
 		me := c.Locals("identity").(identity)
-		var owner, parkID string
-		if err := db.QueryRow(c.UserContext(), `SELECT driver_id,park_id FROM trips WHERE id=$1`, c.Params("tripID")).Scan(&owner, &parkID); err != nil {
+		tx, err := db.Begin(c.UserContext())
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		defer tx.Rollback(c.UserContext())
+		var owner, parkID, status string
+		if err = tx.QueryRow(c.UserContext(), `SELECT driver_id,park_id,status FROM trips WHERE id=$1 FOR UPDATE`, c.Params("tripID")).Scan(&owner, &parkID, &status); err != nil {
 			return c.Status(404).JSON(errJSON("ERR_TRIP_NOT_FOUND"))
 		}
-		if !tripOperatorAllowed(c.UserContext(), db, me, owner, parkID, c.Params("tripID")) {
+		if !tripOperatorAllowed(c.UserContext(), tx, me, owner, parkID, c.Params("tripID")) {
 			return c.Status(403).JSON(errJSON("ERR_TRIP_ACCESS_DENIED"))
 		}
-		tag, err := db.Exec(c.UserContext(), `UPDATE trips SET status='ARRIVED',arrived_at=now() WHERE id=$1 AND status IN ('DEPARTED','IN_TRANSIT')`, c.Params("tripID"))
-		if err != nil || tag.RowsAffected() == 0 {
+		if status != "DEPARTED" && status != "IN_TRANSIT" {
 			return c.Status(409).JSON(errJSON("ERR_TRIP_LIFECYCLE_INVALID"))
 		}
-		_, _ = db.Exec(c.UserContext(), `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) SELECT DISTINCT passenger_id,'TRIP','You have arrived','Your bus trip is complete.','/tickets',jsonb_build_object('trip_id',$1) FROM tickets WHERE trip_id=$1 AND status IN ('CONFIRMED','BOARDED')`, c.Params("tripID"))
-		return c.JSON(fiber.Map{"trip_id": c.Params("tripID"), "status": "ARRIVED"})
+		if _, err = tx.Exec(c.UserContext(), `UPDATE trips SET status='ARRIVED',arrived_at=now() WHERE id=$1`, c.Params("tripID")); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_TRIP_UPDATE_FAILED"))
+		}
+		type passengerTicket struct {
+			id, userID string
+			baseFare   int64
+		}
+		rows, err := tx.Query(c.UserContext(), `SELECT id,passenger_id,base_fare_ngn FROM tickets WHERE trip_id=$1 AND status IN ('CONFIRMED','VALID','BOARDED') AND refund_status='NONE' FOR UPDATE`, c.Params("tripID"))
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_REFUND_QUEUE_UNAVAILABLE"))
+		}
+		passengers := make([]passengerTicket, 0)
+		for rows.Next() {
+			var item passengerTicket
+			if rows.Scan(&item.id, &item.userID, &item.baseFare) == nil {
+				passengers = append(passengers, item)
+			}
+		}
+		rows.Close()
+		_, _ = tx.Exec(c.UserContext(), `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) SELECT DISTINCT passenger_id,'TRIP','You have arrived','Your bus trip is complete.','/tickets',jsonb_build_object('trip_id',$1) FROM tickets WHERE trip_id=$1 AND status IN ('CONFIRMED','VALID','BOARDED')`, c.Params("tripID"))
+		if err = tx.Commit(c.UserContext()); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_TRIP_UPDATE_FAILED"))
+		}
+		// Rewards are post-commit so a signing or ledger issue can never block
+		// the physical arrival event. Each milestone and cashback row is idempotent.
+		rankUpdates := make([]fiber.Map, 0, len(passengers))
+		for _, passenger := range passengers {
+			award, rewardErr := awardCompletedRiderTrip(c.UserContext(), db, passenger.userID)
+			if rewardErr != nil {
+				rankUpdates = append(rankUpdates, fiber.Map{"passenger_id": passenger.userID, "status": "PENDING"})
+				continue
+			}
+			cashbackErr := awardBusCompletionCashback(c.UserContext(), db, passenger.userID, c.Params("tripID"), passenger.id, passenger.baseFare)
+			entry := fiber.Map{"passenger_id": passenger.userID, "title": award["title"], "cashback": "NONE"}
+			if cashbackErr == nil {
+				entry["cashback"] = "CREDITED"
+			} else {
+				entry["cashback"] = "PENDING"
+			}
+			rankUpdates = append(rankUpdates, entry)
+		}
+		return c.JSON(fiber.Map{"trip_id": c.Params("tripID"), "status": "ARRIVED", "rank_updates": rankUpdates})
 	})
 	secure.Post("/trips/:tripID/cancel", func(c *fiber.Ctx) error {
 		me := c.Locals("identity").(identity)

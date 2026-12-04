@@ -7,7 +7,7 @@ const PlatformFee int64 = 20
 func PaystackFee(amount int64) int64 {
 	fee := amount * 15 / 1000
 	if amount >= 250000 {
-		fee += 100
+		fee += 10000 // ₦100 in kobo; the cap below is also in kobo.
 	}
 	if fee > 200000 {
 		fee = 200000
