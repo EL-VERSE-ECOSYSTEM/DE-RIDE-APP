@@ -1,4 +1,5 @@
 import { createRealtimeClient, type SealedLiveQuery } from '@neon/realtime/client';
+import { getAccessToken } from '@/lib/api-client';
 
 type LiveKind = 'support-messages' | 'disputes';
 
@@ -11,7 +12,7 @@ export function connectNeonLiveQuery<Row>(kind: LiveKind, onRows: (rows: Row[]) 
   if (endpoint) {
     void (async () => {
       try {
-        const token = sessionStorage.getItem('deride_access_token');
+        const token = getAccessToken();
         if (!token) return;
         const response = await fetch('/api/neon/live-query', {
           method: 'POST',

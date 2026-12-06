@@ -1,3 +1,4 @@
+import hmac
 import os
 from typing import Annotated
 
@@ -40,7 +41,9 @@ class TriviaRequest(BaseModel):
 
 def require_internal_key(value: str | None) -> None:
     secret = os.getenv("INTERNAL_AI_SHARED_SECRET", "")
-    if not secret or value != secret:
+    # Compare in constant time so the shared secret cannot be guessed byte by
+    # byte through response timing. An unset secret always fails closed.
+    if not secret or not value or not hmac.compare_digest(value, secret):
         raise HTTPException(status_code=401, detail="invalid internal service key")
 
 

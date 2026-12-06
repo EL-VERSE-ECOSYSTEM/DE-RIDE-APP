@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
 	"net/mail"
@@ -158,6 +159,68 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 		}
 		return issueToken(c, userID, "", db)
 	})
+	v1.Post("/auth/verify-otp/resend", func(c *fiber.Ctx) error {
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(400).JSON(errJSON("ERR_INVALID_REQUEST"))
+		}
+		email := strings.ToLower(strings.TrimSpace(body.Email))
+		if _, err := mail.ParseAddress(email); err != nil {
+			return c.Status(422).JSON(errJSON("ERR_INVALID_EMAIL"))
+		}
+		secret := os.Getenv("JWT_ACCESS_SECRET")
+		if len(secret) < 32 {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_NOT_CONFIGURED"))
+		}
+		emailHash := authEmailHash(email, secret)
+		var attempts int
+		var window time.Time
+		if err := db.QueryRow(c.UserContext(), `INSERT INTO auth_registration_attempts(email_hash,window_started_at,attempt_count) VALUES($1,now(),1) ON CONFLICT(email_hash) DO UPDATE SET window_started_at=CASE WHEN auth_registration_attempts.window_started_at<=now()-interval '1 hour' THEN now() ELSE auth_registration_attempts.window_started_at END,attempt_count=CASE WHEN auth_registration_attempts.window_started_at<=now()-interval '1 hour' THEN 1 ELSE auth_registration_attempts.attempt_count+1 END RETURNING attempt_count,window_started_at`, emailHash).Scan(&attempts, &window); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		if attempts > 3 {
+			return c.Status(429).JSON(fiber.Map{"error": "ERR_OTP_REQUEST_RATE_LIMITED", "message": "too many verification requests; try again later", "retry_after_seconds": retryAfterSeconds(window, time.Hour)})
+		}
+
+		var userID string
+		var verified bool
+		err := db.QueryRow(c.UserContext(), `SELECT id,email_verified FROM users WHERE email=$1`, email).Scan(&userID, &verified)
+		// Unknown and already-verified addresses get the same accepted response,
+		// so resend cannot be used to discover registered emails.
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && verified) {
+			return c.Status(202).JSON(fiber.Map{"status": "OTP_RESENT"})
+		}
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		code, err := otpCode()
+		if err != nil {
+			return c.Status(500).JSON(errJSON("ERR_OTP_CREATE"))
+		}
+		otpExpiryMinutes := envInt32("OTP_EXPIRY_MINUTES", 10)
+		tx, err := db.Begin(c.UserContext())
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		defer tx.Rollback(c.UserContext())
+		if _, err = tx.Exec(c.UserContext(), `UPDATE email_otps SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL`, userID); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_OTP_CREATE"))
+		}
+		if _, err = tx.Exec(c.UserContext(), `INSERT INTO email_otps(user_id,otp_hash,expires_at) VALUES($1,$2,now()+make_interval(mins=>$3))`, userID, otpHash(code), otpExpiryMinutes); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_OTP_CREATE"))
+		}
+		if err = tx.Commit(c.UserContext()); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		go func(to, value string) {
+			if err := sendOTP(to, value); err != nil {
+				log.Printf("verification email delivery failed: %v", err)
+			}
+		}(email, code)
+		return c.Status(202).JSON(fiber.Map{"status": "OTP_RESENT", "expires_in_seconds": int(otpExpiryMinutes) * 60})
+	})
 	v1.Post("/auth/login", func(c *fiber.Ctx) error {
 		var body struct {
 			Email    string `json:"email"`
@@ -288,6 +351,122 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 		}
 		return c.JSON(fiber.Map{"status": "SIGNED_OUT"})
 	})
+
+	v1.Post("/auth/password/forgot", func(c *fiber.Ctx) error {
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(400).JSON(errJSON("ERR_INVALID_REQUEST"))
+		}
+		email := strings.ToLower(strings.TrimSpace(body.Email))
+		if _, err := mail.ParseAddress(email); err != nil {
+			return c.Status(422).JSON(errJSON("ERR_INVALID_EMAIL"))
+		}
+		secret := os.Getenv("JWT_ACCESS_SECRET")
+		if len(secret) < 32 {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_NOT_CONFIGURED"))
+		}
+		emailHash := authEmailHash(email, secret)
+		var attempts int
+		var window time.Time
+		if err := db.QueryRow(c.UserContext(), `INSERT INTO auth_password_reset_attempts(email_hash,window_started_at,attempt_count) VALUES($1,now(),1) ON CONFLICT(email_hash) DO UPDATE SET window_started_at=CASE WHEN auth_password_reset_attempts.window_started_at<=now()-interval '15 minutes' THEN now() ELSE auth_password_reset_attempts.window_started_at END,attempt_count=CASE WHEN auth_password_reset_attempts.window_started_at<=now()-interval '15 minutes' THEN 1 ELSE auth_password_reset_attempts.attempt_count+1 END RETURNING attempt_count,window_started_at`, emailHash).Scan(&attempts, &window); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		// The response is intentionally identical for unknown, unverified and
+		// throttled addresses so this endpoint cannot be used to enumerate
+		// accounts. No email is sent once the window limit is reached.
+		if attempts > 3 {
+			return c.Status(202).JSON(fiber.Map{"status": "RESET_EMAIL_ACCEPTED"})
+		}
+		var userID string
+		err := db.QueryRow(c.UserContext(), `SELECT id FROM users WHERE email=$1`, email).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(202).JSON(fiber.Map{"status": "RESET_EMAIL_ACCEPTED"})
+		}
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+
+		raw, err := passwordResetToken()
+		if err != nil {
+			return c.Status(500).JSON(errJSON("ERR_PASSWORD_RESET_FAILED"))
+		}
+		expiresAt := time.Now().UTC().Add(30 * time.Minute)
+		if _, err = db.Exec(c.UserContext(), `UPDATE password_reset_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL`, userID); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		if _, err = db.Exec(c.UserContext(), `INSERT INTO password_reset_tokens(user_id,token_hash,expires_at) VALUES($1,$2,$3)`, userID, passwordResetTokenHash(raw), expiresAt); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		frontend := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_FRONTEND_URL")), "/")
+		if frontend == "" {
+			frontend = "http://localhost:3000"
+		}
+		resetURL := frontend + "/auth/reset-password?token=" + raw
+		go func(to, link string, expiry time.Time) {
+			if err := sendPasswordResetEmail(to, link, expiry); err != nil {
+				log.Printf("password reset email delivery failed: %v", err)
+			}
+		}(email, resetURL, expiresAt)
+		return c.Status(202).JSON(fiber.Map{"status": "RESET_EMAIL_ACCEPTED"})
+	})
+
+	v1.Post("/auth/password/reset", func(c *fiber.Ctx) error {
+		var body struct {
+			Token    string `json:"token"`
+			Password string `json:"password"`
+		}
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(400).JSON(errJSON("ERR_INVALID_REQUEST"))
+		}
+		token := strings.TrimSpace(body.Token)
+		if len(token) < 32 || len(token) > 200 || len(body.Password) < 10 || len(body.Password) > 128 {
+			return c.Status(422).JSON(errJSON("ERR_PASSWORD_RESET_INVALID"))
+		}
+		digest, err := hashPassword(body.Password)
+		if err != nil {
+			return c.Status(500).JSON(errJSON("ERR_PASSWORD_HASH"))
+		}
+		tx, err := db.Begin(c.UserContext())
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		defer tx.Rollback(c.UserContext())
+
+		var tokenID, userID, email string
+		var expiresAt time.Time
+		err = tx.QueryRow(c.UserContext(), `SELECT t.id,t.user_id,u.email,t.expires_at FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.used_at IS NULL FOR UPDATE OF t`, passwordResetTokenHash(token)).Scan(&tokenID, &userID, &email, &expiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(400).JSON(errJSON("ERR_PASSWORD_RESET_INVALID"))
+		}
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		if !expiresAt.After(time.Now()) {
+			_, _ = tx.Exec(c.UserContext(), `UPDATE password_reset_tokens SET used_at=now() WHERE id=$1`, tokenID)
+			_ = tx.Commit(c.UserContext())
+			return c.Status(400).JSON(errJSON("ERR_PASSWORD_RESET_EXPIRED"))
+		}
+		if _, err = tx.Exec(c.UserContext(), `UPDATE users SET password_hash=$2,updated_at=now() WHERE id=$1`, userID, digest); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_PASSWORD_RESET_FAILED"))
+		}
+		if _, err = tx.Exec(c.UserContext(), `UPDATE password_reset_tokens SET used_at=now() WHERE id=$1`, tokenID); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_PASSWORD_RESET_FAILED"))
+		}
+		// A reset signs the account out everywhere. The user must sign in again
+		// with the new password, which also proves the new credential works.
+		if _, err = tx.Exec(c.UserContext(), `UPDATE auth_refresh_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID); err != nil {
+			return c.Status(500).JSON(errJSON("ERR_PASSWORD_RESET_FAILED"))
+		}
+		if err = tx.Commit(c.UserContext()); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		if secret := os.Getenv("JWT_ACCESS_SECRET"); len(secret) >= 32 {
+			_, _ = db.Exec(c.UserContext(), `DELETE FROM auth_login_attempts WHERE email_hash=$1`, authEmailHash(email, secret))
+		}
+		return c.JSON(fiber.Map{"status": "PASSWORD_RESET"})
+	})
 }
 
 func authEmailHash(email, secret string) string {
@@ -315,6 +494,8 @@ func pruneAuthLoginAttempts(db *pgxpool.Pool) {
 	defer cancel()
 	_, _ = db.Exec(ctx, `DELETE FROM auth_login_attempts WHERE window_started_at<now()-interval '24 hours'`)
 	_, _ = db.Exec(ctx, `DELETE FROM auth_registration_attempts WHERE window_started_at<now()-interval '24 hours'`)
+	_, _ = db.Exec(ctx, `DELETE FROM auth_password_reset_attempts WHERE window_started_at<now()-interval '24 hours'`)
+	_, _ = db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE expires_at<now()-interval '24 hours'`)
 }
 
 func issueToken(c *fiber.Ctx, userID, role string, db *pgxpool.Pool) error {
@@ -506,4 +687,23 @@ func sendTransactionalEmail(to, subject, body string) error {
 func sendOTP(to, code string) error {
 	body := fmt.Sprintf("Your verification code is %s. It expires in %d minutes. If you did not request it, ignore this email.", code, envInt32("OTP_EXPIRY_MINUTES", 10))
 	return sendTransactionalEmail(to, "Your DE RIDE verification code", body)
+}
+
+func passwordResetToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func passwordResetTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func sendPasswordResetEmail(to, resetURL string, expiresAt time.Time) error {
+	wat := expiresAt.In(time.FixedZone("WAT", 60*60)).Format("2 Jan 2006 15:04")
+	body := fmt.Sprintf("We received a request to reset the DE RIDE password for this email address.\n\nOpen this link to choose a new password:\n%s\n\nThe link expires at %s (WAT) and can be used once. If you did not request a reset, ignore this email; your password has not changed. Never share this link with anyone.", resetURL, wat)
+	return sendTransactionalEmail(to, "Reset your DE RIDE password", body)
 }

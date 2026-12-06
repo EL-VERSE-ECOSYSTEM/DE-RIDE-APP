@@ -3,18 +3,19 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { createRealtimeClient } from '@neon/realtime/client';
+import { getAccessToken } from '@/lib/api-client';
 
 const services = ['postgres', 'ai-gateway', 'object-storage', 'functions', 'realtime'] as const;
 
 export default function NeonServiceConsole() {
-  const [message, setMessage] = useState('Sign in, then run each service check.');
+  const [message, setMessage] = useState('Sign in as an administrator, then run each service check.');
   const [busy, setBusy] = useState<string | null>(null);
 
   async function check(service: (typeof services)[number]) {
     setBusy(service);
     setMessage(`Checking ${service}…`);
     try {
-      const bearer = sessionStorage.getItem('deride_access_token');
+      const bearer = getAccessToken();
       if (!bearer) throw new Error('Sign in is required to run service checks.');
 
       const response = await fetch('/api/neon/probe', {
@@ -65,7 +66,7 @@ export default function NeonServiceConsole() {
   return <main style={{ maxWidth: 760, margin: '64px auto', padding: 24 }}>
     <Link href="/">← DE RIDE</Link>
     <h1>Neon service connections</h1>
-    <p>Checks require an authenticated DE RIDE account. Storage checks upload, download and remove a temporary object.</p>
+    <p>Checks require an administrator account. Storage checks upload, download and remove a temporary object.</p>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
       {services.map((service) => <button key={service} disabled={busy !== null} onClick={() => check(service)}>
         {busy === service ? `Checking ${service}…` : `Check ${service}`}

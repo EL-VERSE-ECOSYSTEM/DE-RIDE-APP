@@ -650,24 +650,49 @@ func registerWithdrawalRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		if !validWalletPIN(pin) {
 			return c.Status(422).JSON(errJSON("ERR_WALLET_PIN_POLICY"))
 		}
-		tx, err := db.Begin(c.UserContext())
-		if err != nil {
-			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
-		}
-		defer tx.Rollback(c.UserContext())
+		// Verify the current PIN outside the update transaction. verifyWalletPIN
+		// owns its row lock and records failed attempts, so changing a PIN uses
+		// the same three-strike lockout as a withdrawal instead of allowing an
+		// unlimited brute-force loop through this endpoint.
 		var existingHash *string
-		if err = tx.QueryRow(c.UserContext(), `SELECT wallet_pin_hash FROM users WHERE id=$1 FOR UPDATE`, me.UserID).Scan(&existingHash); err != nil {
+		if err := db.QueryRow(c.UserContext(), `SELECT wallet_pin_hash FROM users WHERE id=$1`, me.UserID).Scan(&existingHash); err != nil {
 			return c.Status(404).JSON(errJSON("ERR_USER_NOT_FOUND"))
 		}
+		previousHash := ""
 		if existingHash != nil && strings.TrimSpace(*existingHash) != "" {
+			previousHash = *existingHash
 			current := strings.TrimSpace(req.CurrentPin)
-			if current == "" || !verifyPassword(current, *existingHash) {
+			if current == "" {
 				return c.Status(403).JSON(fiber.Map{"error": "ERR_WALLET_PIN_INVALID", "message": "Enter your current withdrawal PIN to change it."})
+			}
+			check, err := verifyWalletPIN(c.UserContext(), db, me.UserID, current, false)
+			if err != nil {
+				return c.Status(503).JSON(errJSON("ERR_WALLET_UNAVAILABLE"))
+			}
+			if check.State != walletPINOK {
+				return walletPINError(c, check)
 			}
 		}
 		newHash, err := hashPassword(pin)
 		if err != nil {
 			return c.Status(500).JSON(errJSON("ERR_WALLET_PIN_SAVE_FAILED"))
+		}
+		tx, err := db.Begin(c.UserContext())
+		if err != nil {
+			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		}
+		defer tx.Rollback(c.UserContext())
+		var lockedHash *string
+		if err = tx.QueryRow(c.UserContext(), `SELECT wallet_pin_hash FROM users WHERE id=$1 FOR UPDATE`, me.UserID).Scan(&lockedHash); err != nil {
+			return c.Status(404).JSON(errJSON("ERR_USER_NOT_FOUND"))
+		}
+		lockedValue := ""
+		if lockedHash != nil {
+			lockedValue = strings.TrimSpace(*lockedHash)
+		}
+		if lockedValue != previousHash {
+			// Another request changed the PIN while this one was verifying.
+			return c.Status(409).JSON(errJSON("ERR_WALLET_PIN_CHANGED"))
 		}
 		if _, err = tx.Exec(c.UserContext(), `UPDATE users SET wallet_pin_hash=$2,wallet_pin_set_at=now(),wallet_pin_failed_attempts=0,wallet_pin_locked_until=NULL,updated_at=now() WHERE id=$1`, me.UserID, newHash); err != nil {
 			return c.Status(500).JSON(errJSON("ERR_WALLET_PIN_SAVE_FAILED"))
@@ -696,11 +721,31 @@ func registerWithdrawalRoutes(secure fiber.Router, db *pgxpool.Pool) {
 			return c.Status(422).JSON(errJSON("ERR_WALLET_PIN_POLICY"))
 		}
 		var passwordHash string
-		if err := db.QueryRow(c.UserContext(), `SELECT password_hash FROM users WHERE id=$1`, me.UserID).Scan(&passwordHash); err != nil {
+		var email string
+		if err := db.QueryRow(c.UserContext(), `SELECT password_hash,email FROM users WHERE id=$1`, me.UserID).Scan(&passwordHash, &email); err != nil {
 			return c.Status(404).JSON(errJSON("ERR_USER_NOT_FOUND"))
+		}
+		// Re-authenticating for a PIN reset shares the sign-in throttle so a
+		// stolen session cannot brute-force the account password (and then the
+		// wallet PIN) without limit.
+		secret := os.Getenv("JWT_ACCESS_SECRET")
+		if len(secret) < 32 {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_NOT_CONFIGURED"))
+		}
+		emailHash := authEmailHash(strings.ToLower(strings.TrimSpace(email)), secret)
+		var attempts int
+		var windowStart time.Time
+		if err := db.QueryRow(c.UserContext(), `INSERT INTO auth_login_attempts(email_hash,window_started_at,attempt_count) VALUES($1,now(),1) ON CONFLICT(email_hash) DO UPDATE SET window_started_at=CASE WHEN auth_login_attempts.window_started_at<=now()-interval '15 minutes' THEN now() ELSE auth_login_attempts.window_started_at END,attempt_count=CASE WHEN auth_login_attempts.window_started_at<=now()-interval '15 minutes' THEN 1 ELSE auth_login_attempts.attempt_count+1 END RETURNING attempt_count,window_started_at`, emailHash).Scan(&attempts, &windowStart); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+		}
+		if attempts > 10 {
+			return c.Status(429).JSON(fiber.Map{"error": "ERR_RESET_RATE_LIMITED", "message": "too many PIN reset attempts; try again later", "retry_after_seconds": retryAfterSeconds(windowStart, 15*time.Minute)})
 		}
 		if strings.TrimSpace(req.Password) == "" || !verifyPassword(req.Password, passwordHash) {
 			return c.Status(403).JSON(errJSON("ERR_PASSWORD_INVALID"))
+		}
+		if _, err := db.Exec(c.UserContext(), `DELETE FROM auth_login_attempts WHERE email_hash=$1`, emailHash); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
 		}
 		newHash, err := hashPassword(pin)
 		if err != nil {

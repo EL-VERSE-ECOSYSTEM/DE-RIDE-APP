@@ -24,12 +24,37 @@ export default function VerifyOtpPage() {
   const [email, setEmail] = useState('');
   const [otp, setOtp] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendIn, setResendIn] = useState(0);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     const fromQuery = new URLSearchParams(window.location.search).get('email');
     setEmail(fromQuery ?? sessionStorage.getItem('deride_pending_email') ?? '');
   }, []);
+
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = window.setInterval(() => setResendIn((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearInterval(timer);
+  }, [resendIn]);
+
+  async function resend() {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError(t('Enter a valid email')); return; }
+    setResending(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiPost('/auth/verify-otp/resend', { email: email.trim().toLowerCase() });
+      setNotice(t('A new code is on its way if this account still needs verification.'));
+      setResendIn(60);
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : t('We could not send a new code. Try again.'));
+    } finally {
+      setResending(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -82,10 +107,16 @@ export default function VerifyOtpPage() {
           <input className="auth-otp" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" autoComplete="one-time-code" />
         </label>
         {error && <div className="auth-feedback is-error" role="alert" aria-live="polite"><TriangleAlert size={19} /><span><b>{t('We couldn’t continue')}</b><small>{error}</small></span></div>}
+        {notice && <div className="auth-feedback is-success" role="status" aria-live="polite"><ShieldCheck size={19} /><span><b>{t('Code resent')}</b><small>{notice}</small></span></div>}
         <button className="auth-button auth-button--primary" disabled={busy} type="submit">
           {busy ? <LoaderCircle size={16} className="auth-spin" /> : <ArrowRight size={16} />}
           {busy ? t('Verifying…') : t('Verify email')}
         </button>
+        <div className="auth-resend">
+          <button type="button" onClick={() => void resend()} disabled={resending || resendIn > 0}>
+            {resending ? t('Sending…') : resendIn > 0 ? t('Resend in {seconds}s', { seconds: resendIn }) : t('Resend code')}
+          </button>
+        </div>
       </form>
     </AuthShell>
   );

@@ -2,19 +2,32 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { Bot, CircleHelp, LifeBuoy, MessageCircle, Send, X } from 'lucide-react';
-import { apiRequest, checkAIConnection } from '@/lib/api-client';
+import { apiRequest, checkAIConnection, hasSession } from '@/lib/api-client';
 import { friendlyError } from '@/lib/error-messages';
 import { useLanguage } from '@/components/language-provider';
 
 export function AmeboSupportWidget() {
   const { language } = useLanguage();
+  const pathname = usePathname();
+  const [visible, setVisible] = useState(false);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [reply, setReply] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [aiOnline, setAIOnline] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const publicSurface = ['/auth', '/login', '/register'].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+    const hasOwnChat = pathname === '/amebo' || pathname === '/support' || pathname.startsWith('/support/');
+    // The widget needs an authenticated session. Hide it on public/auth pages
+    // and on screens that already contain the full Amebo or support UI.
+    const nextVisible = hasSession() && !publicSurface && !hasOwnChat;
+    setVisible(nextVisible);
+    if (!nextVisible) setOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     if (!open) return;
@@ -37,6 +50,8 @@ export function AmeboSupportWidget() {
       setError(friendlyError(cause instanceof Error ? cause.message : '', 'Amebo couldn’t reply just now. Please try again.'));
     } finally { setBusy(false); }
   }
+
+  if (!visible) return null;
 
   return <div className="assistant-widget">
     {open && <section className="assistant-panel" aria-label="Amebo and support">

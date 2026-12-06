@@ -242,6 +242,13 @@ body:has(.workspace-navigation[data-role="ADMIN"]) .account-app .account-brand>s
 .auth-field>input:focus,.auth-field>select:focus,.auth-field__control:focus,.auth-password-wrap:focus-within{border-color:var(--teal-bright);box-shadow:0 0 0 3px #1a7d8230}
 .auth-field>input::placeholder,.auth-password-wrap input::placeholder{color:#72868d}
 .auth-field>small{color:#8ea2a8;font-size:9px;line-height:1.5}
+.auth-forgot{display:flex;justify-content:flex-end;margin-top:-5px}
+.auth-forgot a{display:inline-flex;align-items:center;min-height:32px;color:var(--teal-bright);font-size:10px;font-weight:750;text-decoration:underline;text-underline-offset:3px}
+.auth-forgot a:hover{color:#fff}
+.auth-resend{display:flex;justify-content:center;margin-top:-4px}
+.auth-resend button{min-height:40px;padding:0 8px;border:0;background:transparent;color:var(--teal-bright);font:inherit;font-size:10px;font-weight:750;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.auth-resend button:hover:not(:disabled){color:#fff}
+.auth-resend button:disabled{opacity:.55;cursor:default;text-decoration:none}
 .auth-field select option{background:#1d2a2f;color:#fff}
 .auth-password-wrap{display:flex;align-items:center;padding:0 5px 0 14px}
 .auth-password-wrap input{flex:1;min-width:0;height:50px;border:0;outline:0;background:transparent;color:#fff;font:inherit;font-size:12px}

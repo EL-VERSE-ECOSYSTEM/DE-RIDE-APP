@@ -116,6 +116,9 @@ export default function LoginPage() {
             </button>
           </span>
         </label>
+        <div className="auth-forgot">
+          <Link href="/auth/forgot-password">{t('Forgot password?')}</Link>
+        </div>
         <button className="auth-button auth-button--primary" disabled={busy} type="submit">
           {busy ? <LoaderCircle size={17} className="auth-spin" /> : <ArrowRight size={17} />}
           {busy ? t('Signing in…') : t('Continue securely')}

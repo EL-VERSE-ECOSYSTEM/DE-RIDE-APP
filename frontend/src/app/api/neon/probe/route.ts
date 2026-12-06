@@ -1,19 +1,12 @@
 import { neon } from '@neondatabase/serverless';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { jwtVerify } from 'jose';
 import { createRealtime, rawSql } from '@neon/realtime/server';
+import { NeonAuthError, requireNeonUser } from '@/lib/server/neon-auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 type Service = 'postgres' | 'ai-gateway' | 'object-storage' | 'functions' | 'realtime';
-
-async function requireUser(request: Request) {
-  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
-  const secret = process.env.JWT_ACCESS_SECRET;
-  if (!token || !secret || secret.length < 32) throw new Error('Authentication is not configured');
-  await jwtVerify(token, new TextEncoder().encode(secret), { algorithms: ['HS256'] });
-}
 
 function databaseName() {
   const url = process.env.DATABASE_URL;
@@ -23,7 +16,12 @@ function databaseName() {
 
 export async function POST(request: Request) {
   try {
-    await requireUser(request);
+    const user = await requireNeonUser(request);
+    // These checks write objects, spend AI credits and call functions, so keep
+    // the diagnostic console behind the administrator workspace.
+    if (user.role !== 'ADMIN') {
+      return Response.json({ error: 'ERR_ADMIN_ONLY' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+    }
     const { service } = (await request.json()) as { service?: Service };
 
     if (service === 'postgres') {
@@ -90,7 +88,10 @@ export async function POST(request: Request) {
 
     return Response.json({ error: 'Unknown service' }, { status: 400 });
   } catch (error) {
+    if (error instanceof NeonAuthError) {
+      return Response.json({ error: error.code }, { status: error.status, headers: { 'Cache-Control': 'no-store' } });
+    }
     const message = error instanceof Error ? error.message : 'Neon service check failed';
-    return Response.json({ error: message }, { status: 502 });
+    return Response.json({ error: message }, { status: 502, headers: { 'Cache-Control': 'no-store' } });
   }
 }

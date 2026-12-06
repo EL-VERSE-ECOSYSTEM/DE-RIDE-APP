@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { AccountProfile, ApiError, apiGet, hasSession } from '@/lib/api-client';
+import { AccountProfile, ApiError, apiGet, getAccessToken, hasSession } from '@/lib/api-client';
 import { destinationForRole } from '@/lib/workspace-nav';
 import { useLanguage } from '@/components/language-provider';
 
@@ -46,12 +46,18 @@ const PROTECTED_PREFIXES = [
 
 const ROLE_RULES: Array<{ prefix: string; roles: string[] }> = [
   { prefix: '/admin', roles: ['ADMIN'] },
+  { prefix: '/neon', roles: ['ADMIN'] },
   { prefix: '/driver', roles: ['DRIVER', 'DISPATCHER', 'PARK_OPERATOR', 'ADMIN'] },
   { prefix: '/biker', roles: ['BIKER', 'ADMIN'] },
   { prefix: '/dispatch-rider', roles: ['DISPATCH_RIDER', 'ADMIN'] },
   { prefix: '/park-operator', roles: ['DISPATCHER', 'PARK_OPERATOR', 'ADMIN'] },
   { prefix: '/mobility', roles: ['PASSENGER', 'BIKER', 'DISPATCH_RIDER', 'ADMIN'] },
 ];
+
+/** Reuse a recent `/me` result so ordinary in-app navigation stays instant. */
+const VERIFICATION_TTL_MS = 60_000;
+type VerifiedSession = { token: string; profile: AccountProfile; at: number };
+let verifiedSession: VerifiedSession | null = null;
 
 function matches(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
@@ -74,11 +80,25 @@ function requiredRolesFor(pathname: string): string[] | null {
   return rule?.roles ?? null;
 }
 
+function profileAllows(pathname: string, profile: AccountProfile): boolean {
+  const permittedRoles = requiredRolesFor(pathname);
+  if (!permittedRoles) return true;
+  const assignedRoles = [profile.active_role, ...(profile.roles ?? [])].filter(Boolean);
+  return assignedRoles.some((role) => permittedRoles.includes(role));
+}
+
+function cachedProfile(token: string | null): AccountProfile | null {
+  if (!token || !verifiedSession) return null;
+  if (verifiedSession.token !== token || Date.now() - verifiedSession.at > VERIFICATION_TTL_MS) return null;
+  return verifiedSession.profile;
+}
+
 export function RouteGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { t } = useLanguage();
   const protectedPath = isProtectedPath(pathname);
+  const cached = protectedPath ? cachedProfile(getAccessToken()) : null;
   const [verifiedPath, setVerifiedPath] = useState<string | null>(() => (protectedPath ? null : pathname));
 
   useEffect(() => {
@@ -87,23 +107,35 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    let alive = true;
-    setVerifiedPath(null);
-
     if (!hasSession()) {
       const next = `${pathname}${window.location.search}`;
       router.replace(`/auth/login?next=${encodeURIComponent(next)}`);
-      return () => { alive = false; };
+      return;
     }
+
+    const token = getAccessToken();
+    const knownProfile = cachedProfile(token);
+    if (knownProfile) {
+      if (!profileAllows(pathname, knownProfile)) {
+        router.replace(destinationForRole(knownProfile.active_role));
+        return;
+      }
+      setVerifiedPath(pathname);
+      return;
+    }
+
+    let alive = true;
+    setVerifiedPath(null);
 
     void (async () => {
       try {
         const profile = await apiGet<AccountProfile>('/me');
         if (!alive) return;
 
-        const assignedRoles = [profile.active_role, ...(profile.roles ?? [])].filter(Boolean);
-        const permittedRoles = requiredRolesFor(pathname);
-        if (permittedRoles && !assignedRoles.some((role) => permittedRoles.includes(role))) {
+        const freshToken = getAccessToken();
+        if (freshToken) verifiedSession = { token: freshToken, profile, at: Date.now() };
+
+        if (!profileAllows(pathname, profile)) {
           router.replace(destinationForRole(profile.active_role));
           return;
         }
@@ -112,6 +144,7 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
       } catch (error) {
         if (!alive) return;
         if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          verifiedSession = null;
           const next = `${pathname}${window.location.search}`;
           router.replace(`/auth/login?next=${encodeURIComponent(next)}`);
           return;
@@ -125,7 +158,9 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
     return () => { alive = false; };
   }, [pathname, router]);
 
-  if (protectedPath && verifiedPath !== pathname) {
+  const ready = !protectedPath || verifiedPath === pathname || (cached !== null && profileAllows(pathname, cached));
+
+  if (!ready) {
     return (
       <main className="route-guard" role="status" aria-live="polite">
         <span className="route-guard__brand" aria-hidden="true">DR</span>

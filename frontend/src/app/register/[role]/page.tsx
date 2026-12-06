@@ -59,6 +59,7 @@ export default function RoleRegistrationPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [verified, setVerified] = useState(false);
+  const [grantedRole, setGrantedRole] = useState<string | null>(null);
 
   if (!info) {
     return (
@@ -126,6 +127,7 @@ export default function RoleRegistrationPage() {
         code: otp,
       });
       saveSession(tokens);
+      setGrantedRole(tokens.active_role);
       sessionStorage.removeItem('deride_pending_email');
       const profile = await fetchProfile();
       if (profile?.language_pref && languages.includes(profile.language_pref as Language)) {
@@ -167,7 +169,7 @@ export default function RoleRegistrationPage() {
             {t('Your account is ready.')}{' '}
             {info.code === 'PASSENGER' ? t('Passenger ready') : t('Operational ready')}
           </p>
-          <Link className="auth-button auth-button--primary" href={destinationForRole(info.code)}>
+          <Link className="auth-button auth-button--primary" href={destinationForRole(grantedRole ?? info.code)}>
             {t('Continue to DE RIDE')} <ArrowRight size={16} />
           </Link>
         </div>
@@ -234,15 +236,15 @@ export default function RoleRegistrationPage() {
                 </label>
                 <label className="auth-check">
                   <input required type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} />
-                  <span><Link href="/terms" target="_blank">{t('I agree to the Terms of service.')}</Link></span>
+                  <span><Link href="/terms" target="_blank" rel="noreferrer">{t('I agree to the Terms of service.')}</Link></span>
                 </label>
                 <label className="auth-check">
                   <input required type="checkbox" checked={privacy} onChange={(event) => setPrivacy(event.target.checked)} />
-                  <span><Link href="/privacy" target="_blank">{t('I have read the Privacy notice.')}</Link></span>
+                  <span><Link href="/privacy" target="_blank" rel="noreferrer">{t('I have read the Privacy notice.')}</Link></span>
                 </label>
                 <label className="auth-check">
                   <input required type="checkbox" checked={feePolicy} onChange={(event) => setFeePolicy(event.target.checked)} />
-                  <span>{t('I understand the ₦20 DE RIDE fee and payment processing fees are non-refundable.')} <Link href="/refund-policy" target="_blank">{t('Refund policy')}</Link></span>
+                  <span>{t('I understand the ₦20 DE RIDE fee and payment processing fees are non-refundable.')} <Link href="/refund-policy" target="_blank" rel="noreferrer">{t('Refund policy')}</Link></span>
                 </label>
               </>
             )}
