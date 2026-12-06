@@ -99,6 +99,8 @@ func registerPaymentRoutes(v1, secure fiber.Router, db *pgxpool.Pool) {
 					settleErr = settlePaystackAmeboPack(c.UserContext(), db, reference)
 				case "VTU_DATA":
 					settleErr = settlePaystackVTU(c.UserContext(), db, reference)
+				case "RIDER_ORDER":
+					settleErr = settlePaystackRiderOrder(c.UserContext(), db, reference)
 				default:
 					settleErr = fmt.Errorf("unsupported Paystack intent type")
 				}
@@ -112,6 +114,20 @@ func registerPaymentRoutes(v1, secure fiber.Router, db *pgxpool.Pool) {
 			var ticketID string
 			_ = db.QueryRow(c.UserContext(), `SELECT purpose_id::text FROM payment_intents WHERE id=$1`, intentID).Scan(&ticketID)
 			result["ticket_id"] = ticketID
+		}
+		if intentType == "RIDER_ORDER" {
+			var orderID, kind string
+			if err := db.QueryRow(c.UserContext(), `SELECT COALESCE(purpose_id::text,metadata->>'order_id'),COALESCE(metadata->>'kind','') FROM payment_intents WHERE id=$1 AND user_id=$2`, intentID, me.UserID).Scan(&orderID, &kind); err != nil {
+				return c.Status(503).JSON(errJSON("ERR_PAYMENT_ORDER_LOOKUP_FAILED"))
+			}
+			result["order_id"] = orderID
+			if kind == "PARCEL" {
+				otp, err := riderOrderReceiverOTP(orderID)
+				if err != nil {
+					return c.Status(503).JSON(errJSON("ERR_RECEIVER_CODE_UNAVAILABLE"))
+				}
+				result["receiver_otp"] = otp
+			}
 		}
 		result["intent_type"] = intentType
 		return c.JSON(result)
@@ -178,6 +194,8 @@ func processPaystackWebhookEvent(db *pgxpool.Pool, eventID string) {
 				err = settlePaystackAmeboPack(ctx, db, reference)
 			case "VTU_DATA":
 				err = settlePaystackVTU(ctx, db, reference)
+			case "RIDER_ORDER":
+				err = settlePaystackRiderOrder(ctx, db, reference)
 			default:
 				err = fmt.Errorf("unsupported Paystack intent type")
 			}
@@ -185,6 +203,8 @@ func processPaystackWebhookEvent(db *pgxpool.Pool, eventID string) {
 	case "charge.failed":
 		_, _ = db.Exec(ctx, `UPDATE payment_intents SET status='FAILED',updated_at=now() WHERE provider_reference=$1 AND status IN ('CREATED','PENDING')`, reference)
 		_, _ = db.Exec(ctx, `UPDATE tickets SET status='CANCELLED' WHERE id=(SELECT purpose_id FROM payment_intents WHERE provider_reference=$1 AND intent_type='TICKET_CHECKOUT') AND status='PENDING'`, reference)
+		_, _ = db.Exec(ctx, `UPDATE ride_orders SET status='CANCELLED',updated_at=now() WHERE id=(SELECT COALESCE(purpose_id::text,metadata->>'order_id')::uuid FROM payment_intents WHERE provider_reference=$1 AND intent_type='RIDER_ORDER') AND payment_status='PENDING' AND status='PAYMENT_PENDING'`, reference)
+		_, _ = db.Exec(ctx, `UPDATE parcel_orders SET status='CANCELLED',updated_at=now() WHERE id=(SELECT COALESCE(purpose_id::text,metadata->>'order_id')::uuid FROM payment_intents WHERE provider_reference=$1 AND intent_type='RIDER_ORDER') AND payment_status='PENDING' AND status='PAYMENT_PENDING'`, reference)
 	case "transfer.success":
 		var transferCode string
 		_ = db.QueryRow(ctx, `SELECT paystack_webhook_events.payload->'data'->>'transfer_code' FROM paystack_webhook_events WHERE event_id=$1`, eventID).Scan(&transferCode)
@@ -700,6 +720,83 @@ func settlePaystackVTU(ctx context.Context, db *pgxpool.Pool, reference string) 
 		return err
 	}
 	_ = ledgerID
+	return nil
+}
+
+func settlePaystackRiderOrder(ctx context.Context, db *pgxpool.Pool, reference string) error {
+	var amount int64
+	if err := db.QueryRow(ctx, `SELECT amount_kobo FROM payment_intents WHERE provider_reference=$1 AND intent_type='RIDER_ORDER'`, reference).Scan(&amount); err != nil {
+		return err
+	}
+	if err := verifyPaystackIntentAmount(ctx, reference, amount); err != nil {
+		return err
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var intentID, userID, status string
+	var metadata []byte
+	if err = tx.QueryRow(ctx, `SELECT id,user_id,status,metadata FROM payment_intents WHERE provider_reference=$1 AND intent_type='RIDER_ORDER' FOR UPDATE`, reference).Scan(&intentID, &userID, &status, &metadata); err != nil {
+		return err
+	}
+	if status == "SUCCEEDED" {
+		return tx.Commit(ctx)
+	}
+	if status != "CREATED" && status != "PENDING" {
+		return fmt.Errorf("rider order payment is not settleable")
+	}
+	var payload struct {
+		OrderID string `json:"order_id"`
+		Kind    string `json:"kind"`
+	}
+	if json.Unmarshal(metadata, &payload) != nil || payload.OrderID == "" || (payload.Kind != "RIDE" && payload.Kind != "PARCEL") {
+		return fmt.Errorf("rider order payment metadata is invalid")
+	}
+
+	table, owner := "ride_orders", "passenger_id"
+	if payload.Kind == "PARCEL" {
+		table, owner = "parcel_orders", "sender_id"
+	}
+	var orderStatus, paymentStatus string
+	var total int64
+	if err = tx.QueryRow(ctx, `SELECT status,payment_status,total_paid_ngn FROM `+table+` WHERE id=$1 AND `+owner+`=$2 FOR UPDATE`, payload.OrderID, userID).Scan(&orderStatus, &paymentStatus, &total); err != nil {
+		return err
+	}
+	if orderStatus != "PAYMENT_PENDING" || paymentStatus != "PENDING" || total*100 != amount {
+		return fmt.Errorf("rider order reservation does not match payment")
+	}
+
+	ledgerID, err := insertLedger(ctx, tx, userID, "rider-order-paystack:"+intentID, -total, "RIDER_ORDER")
+	if err != nil {
+		return err
+	}
+	claims := map[string]any{"order_id": payload.OrderID, "order_type": payload.Kind, "reference": reference, "user_id": userID, "amount_ngn": total, "currency": "NGN", "type": "RIDER_ORDER", "issued_at": time.Now().UTC().Format(time.RFC3339)}
+	if err = storeSignedReceipt(ctx, tx, userID, "RIDER_ORDER", ledgerID, claims); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE signed_receipts SET payment_intent_id=$1 WHERE ledger_entry_id=$2`, intentID, ledgerID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE `+table+` SET status='OPEN',payment_status='PAID',payment_reference=$1,updated_at=now() WHERE id=$2 AND `+owner+`=$3 AND status='PAYMENT_PENDING' AND payment_status='PENDING'`, reference, payload.OrderID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("rider order was not available for fulfillment")
+	}
+	if _, err = tx.Exec(ctx, `UPDATE payment_intents SET purpose_id=$2,status='SUCCEEDED',settled_at=now(),updated_at=now() WHERE id=$1`, intentID, payload.OrderID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO app_notifications(user_id,category,title,body,action_url,payload) VALUES($1,'PAYMENT','Rider order paid','Your order is now available to verified riders.','/mobility',jsonb_build_object('order_id',$2,'order_type',$3))`, userID, payload.OrderID, payload.Kind); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	go sendPushNotificationToUser(db, userID, "Rider order paid", "Your order is now available to verified riders.", "/mobility")
 	return nil
 }
 

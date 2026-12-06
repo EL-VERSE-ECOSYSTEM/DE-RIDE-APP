@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, Bike, Package, RefreshCw, Send, ShieldCheck, Wallet } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ArrowRight, Bike, CreditCard, Package, RefreshCw, Send, ShieldCheck, Wallet } from 'lucide-react';
 import { AccountProfile, ApiError, apiGet, apiPost } from '@/lib/api-client';
 import { useConfirm } from '@/components/confirm-provider';
 import { useLanguage } from '@/components/language-provider';
@@ -17,7 +17,7 @@ type Mode = 'PASSENGER' | 'BIKER' | 'DISPATCH_RIDER';
 const money = (value: number) => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(value);
 
 const titles: Record<Mode, { title: string; subtitle: string }> = {
-  PASSENGER: { title: 'Bike & dispatch', subtitle: 'Request a bike ride or send a parcel. Orders are paid from your DE RIDE wallet.' },
+  PASSENGER: { title: 'Bike & dispatch', subtitle: 'Request a bike ride or send a parcel. Pay by wallet or secure Paystack checkout.' },
   BIKER: { title: 'Live radar', subtitle: 'Ride requests are refreshed automatically while this page is open.' },
   DISPATCH_RIDER: { title: 'Deliveries', subtitle: 'Parcel jobs are refreshed automatically while this page is open.' },
 };
@@ -33,6 +33,8 @@ export function RiderWorkspace({ mode }: { mode: Mode }) {
   const [description, setDescription] = useState('');
   const [phone, setPhone] = useState('');
   const [fare, setFare] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK'>('WALLET');
+  const orderRequestKeys = useRef(new Map<string, { fingerprint: string; key: string }>());
   const [otp, setOtp] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -67,13 +69,28 @@ export function RiderWorkspace({ mode }: { mode: Mode }) {
     event.preventDefault();
     setBusy('create'); setError(''); setNotice('');
     try {
-      const result = await apiPost<{ receiver_otp?: string }>(kind === 'RIDE' ? '/ride-orders' : '/parcel-orders', {
+      const payload = {
         pickup_address: pickup.trim(), dropoff_address: dropoff.trim(), fare_ngn: Number(fare),
+        payment_method: paymentMethod,
         ...(kind === 'PARCEL' ? { parcel_description: description.trim(), receiver_phone: phone.trim() } : {}),
-      }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
+      };
+      const fingerprint = JSON.stringify(payload);
+      const previous = orderRequestKeys.current.get(kind);
+      const key = previous?.fingerprint === fingerprint ? previous.key : crypto.randomUUID();
+      orderRequestKeys.current.set(kind, { fingerprint, key });
+      const result = await apiPost<{ receiver_otp?: string; authorization_url?: string; payment_status?: string }>(kind === 'RIDE' ? '/ride-orders' : '/parcel-orders', {
+        ...payload,
+      }, { headers: { 'Idempotency-Key': key } });
+      orderRequestKeys.current.delete(kind);
+      if (result.authorization_url) {
+        setNotice(result.receiver_otp ? `Opening secure checkout. Receiver code: ${result.receiver_otp}` : 'Opening secure Paystack checkout…');
+        window.location.assign(result.authorization_url);
+        return;
+      }
       setNotice(kind === 'PARCEL' && result.receiver_otp
         ? `Request posted. Share receiver code ${result.receiver_otp} with the recipient.`
-        : 'Bike request posted. A verified rider can now accept it.');
+        : result.payment_status === 'PAID' ? 'Payment confirmed. A verified rider can now accept the request.'
+          : 'Bike request posted. A verified rider can now accept it.');
       setPickup(''); setDropoff(''); setDescription(''); setPhone(''); setFare('');
       await load(true);
     } catch (error) {
@@ -111,7 +128,7 @@ export function RiderWorkspace({ mode }: { mode: Mode }) {
       {error && <p className="inline-error" role="alert">{error}</p>}
       {notice && <p className="inline-success" role="status">{notice}</p>}
       <div className="support-actions-bar" style={{ marginBottom: 14 }}>
-        <span><ShieldCheck size={14} /> Wallet-funded orders · signed receipts for completed jobs</span>
+        <span><ShieldCheck size={14} /> Wallet and Paystack checkout · verified payment before rider visibility</span>
         <button type="button" className="button-secondary" onClick={() => void load()}><RefreshCw size={14} /> {t('Refresh')}</button>
       </div>
       {mode === 'PASSENGER' && (
@@ -127,7 +144,8 @@ export function RiderWorkspace({ mode }: { mode: Mode }) {
                   <label className="field"><span>Receiver phone</span><input required type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="08012345678" /></label>
                 </>}
                 <label className="field"><span>Agreed base fare (₦)</span><input required type="number" min="100" max="500000" value={fare} onChange={(event) => setFare(event.target.value)} placeholder="100 – 500,000" /></label>
-                <p className="inline-hint"><Wallet size={14} /> DE RIDE fee ₦20 · Total {fare ? money(Number(fare) + 20) : '—'}</p>
+                <label className="field"><span>Payment method</span><select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value === 'PAYSTACK' ? 'PAYSTACK' : 'WALLET')}><option value="WALLET">DE RIDE wallet</option><option value="PAYSTACK">Card / Paystack</option></select></label>
+                <p className="inline-hint">{paymentMethod === 'WALLET' ? <Wallet size={14} /> : <CreditCard size={14} />} DE RIDE fee ₦20 · Total {fare ? money(Number(fare) + 20) : '—'}{paymentMethod === 'PAYSTACK' ? ' · riders see the order only after provider verification' : ''}</p>
                 <button type="submit" className="button-primary" disabled={Boolean(busy) || !profile || !profile.email_verified}>{busy === 'create' ? 'Submitting…' : 'Post request'} <Send size={15} /></button>
                 {!profile?.email_verified && <p className="inline-hint">Verify your email before posting an order.</p>}
               </div>
@@ -148,6 +166,7 @@ export function RiderWorkspace({ mode }: { mode: Mode }) {
                 <b>{job.type === 'RIDE' ? 'Bike ride' : 'Parcel delivery'} · {job.status.replaceAll('_', ' ')}</b>
                 <small>{job.pickup_address} → {job.dropoff_address}{job.description ? ` · ${job.description}` : ''}</small>
                 <small>{new Date(job.created_at).toLocaleString('en-NG')} · {money(job.total_paid_ngn)}</small>
+                {job.status === 'PAYMENT_PENDING' && <small>Waiting for Paystack confirmation. Riders cannot see this request yet.</small>}
                 {job.status === 'IN_PROGRESS' && job.type === 'PARCEL' && mode === 'DISPATCH_RIDER' && (
                   <input aria-label="Receiver code" inputMode="numeric" maxLength={6} value={otp[job.id] ?? ''} onChange={(event) => setOtp((current) => ({ ...current, [job.id]: event.target.value.replace(/\D/g, '') }))} placeholder="Receiver code" />
                 )}

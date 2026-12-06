@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -30,19 +33,24 @@ func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 			return c.Status(403).JSON(errJSON("ERR_ROLE_FORBIDDEN"))
 		}
 		var in struct {
-			Pickup  string `json:"pickup_address"`
-			Dropoff string `json:"dropoff_address"`
-			Fare    int64  `json:"fare_ngn"`
+			Pickup        string `json:"pickup_address"`
+			Dropoff       string `json:"dropoff_address"`
+			Fare          int64  `json:"fare_ngn"`
+			PaymentMethod string `json:"payment_method"`
 		}
 		if c.BodyParser(&in) != nil {
 			return c.Status(400).JSON(errJSON("ERR_INVALID_REQUEST"))
 		}
 		in.Pickup = strings.TrimSpace(in.Pickup)
 		in.Dropoff = strings.TrimSpace(in.Dropoff)
-		if len(in.Pickup) < 3 || len(in.Pickup) > 300 || len(in.Dropoff) < 3 || len(in.Dropoff) > 300 || in.Fare < 100 || in.Fare > 500000 {
+		in.PaymentMethod = strings.ToUpper(strings.TrimSpace(in.PaymentMethod))
+		if in.PaymentMethod == "" {
+			in.PaymentMethod = "WALLET"
+		}
+		if len(in.Pickup) < 3 || len(in.Pickup) > 300 || len(in.Dropoff) < 3 || len(in.Dropoff) > 300 || in.Fare < 100 || in.Fare > 500000 || (in.PaymentMethod != "WALLET" && in.PaymentMethod != "PAYSTACK") {
 			return c.Status(422).JSON(errJSON("ERR_RIDE_ORDER_INVALID"))
 		}
-		return createWalletRiderOrder(c, db, me, "RIDE", in.Pickup, in.Dropoff, "", "", in.Fare)
+		return createRiderOrder(c, db, me, "RIDE", in.Pickup, in.Dropoff, "", "", in.Fare, in.PaymentMethod)
 	})
 	secure.Post("/parcel-orders", func(c *fiber.Ctx) error {
 		me := c.Locals("identity").(identity)
@@ -55,6 +63,7 @@ func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 			Description   string `json:"parcel_description"`
 			ReceiverPhone string `json:"receiver_phone"`
 			Fare          int64  `json:"fare_ngn"`
+			PaymentMethod string `json:"payment_method"`
 		}
 		if c.BodyParser(&in) != nil {
 			return c.Status(400).JSON(errJSON("ERR_INVALID_REQUEST"))
@@ -63,12 +72,24 @@ func registerRiderOrderRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		in.Dropoff = strings.TrimSpace(in.Dropoff)
 		in.Description = strings.TrimSpace(in.Description)
 		in.ReceiverPhone = normalizeNigerianPhone(in.ReceiverPhone)
-		if len(in.Pickup) < 3 || len(in.Pickup) > 300 || len(in.Dropoff) < 3 || len(in.Dropoff) > 300 || len(in.Description) < 2 || len(in.Description) > 500 || !validNigerianPhone(in.ReceiverPhone) || in.Fare < 100 || in.Fare > 500000 {
+		in.PaymentMethod = strings.ToUpper(strings.TrimSpace(in.PaymentMethod))
+		if in.PaymentMethod == "" {
+			in.PaymentMethod = "WALLET"
+		}
+		if len(in.Pickup) < 3 || len(in.Pickup) > 300 || len(in.Dropoff) < 3 || len(in.Dropoff) > 300 || len(in.Description) < 2 || len(in.Description) > 500 || !validNigerianPhone(in.ReceiverPhone) || in.Fare < 100 || in.Fare > 500000 || (in.PaymentMethod != "WALLET" && in.PaymentMethod != "PAYSTACK") {
 			return c.Status(422).JSON(errJSON("ERR_PARCEL_ORDER_INVALID"))
 		}
-		otp := fmt.Sprintf("%06d", randomSixDigits())
-		sum := sha256.Sum256([]byte(otp))
-		return createWalletRiderOrder(c, db, me, "PARCEL", in.Pickup, in.Dropoff, in.Description, in.ReceiverPhone, in.Fare, hex.EncodeToString(sum[:]), otp)
+		var otpHash, otp string
+		if in.PaymentMethod == "WALLET" {
+			digits, err := randomSixDigits()
+			if err != nil {
+				return c.Status(503).JSON(errJSON("ERR_DELIVERY_CODE_UNAVAILABLE"))
+			}
+			otp = fmt.Sprintf("%06d", digits)
+			sum := sha256.Sum256([]byte(otp))
+			otpHash = hex.EncodeToString(sum[:])
+		}
+		return createRiderOrder(c, db, me, "PARCEL", in.Pickup, in.Dropoff, in.Description, in.ReceiverPhone, in.Fare, in.PaymentMethod, otpHash, otp)
 	})
 	secure.Get("/rider/jobs", func(c *fiber.Ctx) error {
 		me := c.Locals("identity").(identity)
@@ -401,13 +422,16 @@ func rankPresentation(role string, trips int) (string, string) {
 	}
 }
 
-func createWalletRiderOrder(c *fiber.Ctx, db *pgxpool.Pool, me identity, kind, pickup, dropoff, description, receiver string, fare int64, extra ...string) error {
+func createRiderOrder(c *fiber.Ctx, db *pgxpool.Pool, me identity, kind, pickup, dropoff, description, receiver string, fare int64, paymentMethod string, extra ...string) error {
 	key := strings.TrimSpace(c.Get("Idempotency-Key"))
 	if len(key) < 12 || len(key) > 120 {
 		return c.Status(400).JSON(errJSON("ERR_IDEMPOTENCY_KEY_REQUIRED"))
 	}
 	fee := int64(20)
 	total := fare + fee
+	if paymentMethod == "PAYSTACK" {
+		return createPaystackRiderOrder(c, db, me, kind, pickup, dropoff, description, receiver, fare, fee, total, key)
+	}
 	tx, err := db.Begin(c.UserContext())
 	if err != nil {
 		return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
@@ -471,6 +495,123 @@ func createWalletRiderOrder(c *fiber.Ctx, db *pgxpool.Pool, me identity, kind, p
 	}
 	return c.Status(201).JSON(fiber.Map{"id": id, "status": "OPEN", "total_paid_ngn": total})
 }
+func createPaystackRiderOrder(c *fiber.Ctx, db *pgxpool.Pool, me identity, kind, pickup, dropoff, description, receiver string, fare, fee, total int64, key string) error {
+	if os.Getenv("PAYSTACK_SECRET_KEY") == "" || !receiptSigningConfigured() {
+		return c.Status(503).JSON(errJSON("ERR_PAYMENT_SERVICE_NOT_CONFIGURED"))
+	}
+	var email string
+	if err := db.QueryRow(c.UserContext(), `SELECT email FROM users WHERE id=$1 AND email_verified=true`, me.UserID).Scan(&email); err != nil {
+		return c.Status(403).JSON(errJSON("ERR_EMAIL_VERIFICATION_REQUIRED"))
+	}
+
+	payloadHash := riderOrderPayloadHash(kind, pickup, dropoff, description, receiver, fare, "PAYSTACK")
+	table, owner := "ride_orders", "passenger_id"
+	if kind == "PARCEL" {
+		table, owner = "parcel_orders", "sender_id"
+	}
+	tx, err := db.Begin(c.UserContext())
+	if err != nil {
+		return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+	}
+	defer tx.Rollback(c.UserContext())
+
+	var orderID, existingType, existingHash string
+	err = tx.QueryRow(c.UserContext(), `SELECT order_id::text,order_type,payload_hash FROM rider_order_idempotency WHERE user_id=$1 AND idempotency_key=$2 FOR UPDATE`, me.UserID, key).Scan(&orderID, &existingType, &existingHash)
+	isNew := err == pgx.ErrNoRows
+	if err != nil && !isNew {
+		return c.Status(503).JSON(errJSON("ERR_RIDER_ORDER_LOOKUP_FAILED"))
+	}
+	if !isNew {
+		if existingType != kind || existingHash != payloadHash {
+			return c.Status(409).JSON(errJSON("ERR_IDEMPOTENCY_KEY_PAYLOAD_MISMATCH"))
+		}
+		var orderStatus, paymentStatus string
+		if err = tx.QueryRow(c.UserContext(), `SELECT status,payment_status FROM `+table+` WHERE id=$1 AND `+owner+`=$2`, orderID, me.UserID).Scan(&orderStatus, &paymentStatus); err != nil {
+			return c.Status(503).JSON(errJSON("ERR_RIDER_ORDER_LOOKUP_FAILED"))
+		}
+		if orderStatus != "PAYMENT_PENDING" || paymentStatus != "PENDING" {
+			if err = tx.Commit(c.UserContext()); err != nil {
+				return c.Status(500).JSON(errJSON("ERR_RIDER_ORDER_CREATE_FAILED"))
+			}
+			response := fiber.Map{"id": orderID, "status": orderStatus, "payment_status": paymentStatus, "total_paid_ngn": total}
+			if kind == "PARCEL" && paymentStatus == "PAID" && orderStatus != "CANCELLED" {
+				if otp, otpErr := riderOrderReceiverOTP(orderID); otpErr == nil {
+					response["receiver_otp"] = otp
+				}
+			}
+			return c.JSON(response)
+		}
+	} else {
+		orderID, err = newUUID()
+		if err != nil {
+			return c.Status(500).JSON(errJSON("ERR_RIDER_ORDER_CREATE_FAILED"))
+		}
+		if kind == "RIDE" {
+			_, err = tx.Exec(c.UserContext(), `INSERT INTO ride_orders(id,passenger_id,status,fare_ngn,pickup_address,dropoff_address,platform_fee_ngn,total_paid_ngn,payment_status) VALUES($1,$2,'PAYMENT_PENDING',$3,$4,$5,$6,$7,'PENDING')`, orderID, me.UserID, fare, pickup, dropoff, fee, total)
+		} else {
+			otp, otpErr := riderOrderReceiverOTP(orderID)
+			if otpErr != nil {
+				return c.Status(503).JSON(errJSON("ERR_PAYMENT_SERVICE_NOT_CONFIGURED"))
+			}
+			sum := sha256.Sum256([]byte(otp))
+			_, err = tx.Exec(c.UserContext(), `INSERT INTO parcel_orders(id,sender_id,receiver_phone,receiver_otp_hash,status,fare_ngn,pickup_address,dropoff_address,parcel_description,platform_fee_ngn,total_paid_ngn,payment_status) VALUES($1,$2,$3,$4,'PAYMENT_PENDING',$5,$6,$7,$8,$9,$10,'PENDING')`, orderID, me.UserID, receiver, hex.EncodeToString(sum[:]), fare, pickup, dropoff, description, fee, total)
+		}
+		if err != nil {
+			return c.Status(500).JSON(errJSON("ERR_RIDER_ORDER_CREATE_FAILED"))
+		}
+		if _, err = tx.Exec(c.UserContext(), `INSERT INTO rider_order_idempotency(user_id,idempotency_key,order_type,order_id,payload_hash) VALUES($1,$2,$3,$4,$5)`, me.UserID, key, kind, orderID, payloadHash); err != nil {
+			return c.Status(409).JSON(errJSON("ERR_RIDER_ORDER_IDEMPOTENCY_CONFLICT"))
+		}
+	}
+	if err = tx.Commit(c.UserContext()); err != nil {
+		return c.Status(500).JSON(errJSON("ERR_RIDER_ORDER_CREATE_FAILED"))
+	}
+
+	intentID, reference, authURL, accessCode, err := createPurposePaystackIntent(c.UserContext(), db, me.UserID, email, "RIDER_ORDER", key, total*100, map[string]any{"order_id": orderID, "kind": kind})
+	if err != nil {
+		return c.Status(502).JSON(errJSON("ERR_PAYSTACK_INITIALIZE_FAILED"))
+	}
+	if _, err = db.Exec(c.UserContext(), `UPDATE payment_intents SET purpose_id=$1 WHERE id=$2 AND user_id=$3 AND intent_type='RIDER_ORDER'`, orderID, intentID, me.UserID); err != nil {
+		return c.Status(503).JSON(errJSON("ERR_RIDER_ORDER_PAYMENT_UPDATE_FAILED"))
+	}
+	if _, err = db.Exec(c.UserContext(), `UPDATE `+table+` SET payment_reference=$1 WHERE id=$2 AND `+owner+`=$3 AND payment_status='PENDING'`, reference, orderID, me.UserID); err != nil {
+		return c.Status(503).JSON(errJSON("ERR_RIDER_ORDER_PAYMENT_UPDATE_FAILED"))
+	}
+	var paymentStatus, orderStatus string
+	if err = db.QueryRow(c.UserContext(), `SELECT pi.status,o.status FROM payment_intents pi JOIN `+table+` o ON o.id=pi.purpose_id WHERE pi.id=$1 AND pi.user_id=$2`, intentID, me.UserID).Scan(&paymentStatus, &orderStatus); err != nil {
+		return c.Status(503).JSON(errJSON("ERR_RIDER_ORDER_PAYMENT_UPDATE_FAILED"))
+	}
+	if paymentStatus == "SUCCEEDED" {
+		return c.JSON(fiber.Map{"id": orderID, "status": orderStatus, "payment_status": "PAID", "total_paid_ngn": total})
+	}
+	response := fiber.Map{"id": orderID, "payment_intent_id": intentID, "reference": reference, "authorization_url": authURL, "access_code": accessCode, "status": "PAYMENT_PENDING", "payment_status": "PENDING", "total_paid_ngn": total}
+	if kind == "PARCEL" {
+		otp, otpErr := riderOrderReceiverOTP(orderID)
+		if otpErr != nil {
+			return c.Status(503).JSON(errJSON("ERR_PAYMENT_SERVICE_NOT_CONFIGURED"))
+		}
+		response["receiver_otp"] = otp
+	}
+	return c.Status(201).JSON(response)
+}
+
+func riderOrderPayloadHash(kind, pickup, dropoff, description, receiver string, fare int64, paymentMethod string) string {
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s|%d|%s", kind, pickup, dropoff, description, receiver, fare, paymentMethod)))
+	return hex.EncodeToString(digest[:])
+}
+
+func riderOrderReceiverOTP(orderID string) (string, error) {
+	secret := strings.TrimSpace(os.Getenv("RIDER_OTP_SECRET"))
+	if len(secret) < 32 {
+		return "", fmt.Errorf("rider OTP secret is not configured")
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("deride/rider-order-receiver-otp/v1:" + orderID))
+	digest := mac.Sum(nil)
+	code := binary.BigEndian.Uint32(digest[:4]) % 1_000_000
+	return fmt.Sprintf("%06d", code), nil
+}
+
 func riderJobTable(value string) (table, owner, kind string, err error) {
 	switch strings.ToUpper(value) {
 	case "RIDE":
@@ -481,12 +622,12 @@ func riderJobTable(value string) (table, owner, kind string, err error) {
 		return "", "", "", fmt.Errorf("unknown rider job")
 	}
 }
-func randomSixDigits() int {
+func randomSixDigits() (int, error) {
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
-		return int(time.Now().UnixNano() % 1000000)
+		return 0, err
 	}
-	return int(uint32(b[0])<<24|uint32(b[1])<<16|uint32(b[2])<<8|uint32(b[3])) % 1000000
+	return int(uint32(b[0])<<24|uint32(b[1])<<16|uint32(b[2])<<8|uint32(b[3])) % 1000000, nil
 }
 func constantTimeHexEqual(a, b string) bool {
 	if len(a) != len(b) {

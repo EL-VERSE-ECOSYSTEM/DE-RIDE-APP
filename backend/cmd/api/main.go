@@ -91,6 +91,11 @@ func main() {
 	}()
 	v1 := app.Group("/api/v1")
 	registerAuthRoutes(v1, db)
+	registerHardwareGPSWebhook(v1, db, func(tripID string, update fiber.Map) {
+		channel := realtimeNotifyChannel()
+		broadcastRealtime(db, channel, "trip:"+tripID, update)
+		broadcastRealtime(db, channel, "admin:live", update)
+	})
 	go processExpiredMedia(db)
 	go func() {
 		ticker := time.NewTicker(time.Hour)

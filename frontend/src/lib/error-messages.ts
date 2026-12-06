@@ -81,9 +81,15 @@ const messages: Record<string, string> = {
   ERR_GPS_OPT_IN_REQUIRED: 'Turn on location sharing in Settings before broadcasting GPS.',
 
   // Amebo and VTU
-  ERR_AMEBO_INSUFFICIENT_TOKENS: 'You’re out of chat tokens for now. Check the token packs to keep chatting.',
-  ERR_AMEBO_PROVIDER_UNAVAILABLE: 'Amebo is taking a short break. Your message token has been returned; please try again shortly.',
-  ERR_AMEBO_PROVIDER_FAILED: 'Amebo couldn’t finish that reply. Please try again.',
+  ERR_AMEBO_INSUFFICIENT_TOKENS: 'You’re out of Amebo tokens for now. Check the token packs to keep chatting.',
+  ERR_AMEBO_PROVIDER_UNAVAILABLE: 'Amebo is temporarily unavailable. Refresh your balance before trying again.',
+  ERR_AMEBO_PROVIDER_FAILED: 'Amebo couldn’t finish that reply. Refresh your balance before trying again.',
+  ERR_AMEBO_REQUEST_INVALID: 'Choose a supported language and try again.',
+  ERR_AMEBO_AUDIO_INVALID: 'We couldn’t read that recording. Record a new message and try again.',
+  ERR_AMEBO_AUDIO_TOO_LARGE: 'That recording is too large. Keep it under 5 MB and try again.',
+  ERR_AMEBO_AUDIO_TYPE_INVALID: 'That audio format is not supported. Record in your browser and try again.',
+  ERR_AMEBO_TOKEN_DEBIT_FAILED: 'Amebo could not reserve tokens. Refresh your balance and try again.',
+  ERR_AMEBO_TOKEN_RESTORE_FAILED: 'Amebo could not confirm your token balance. Refresh your balance before trying again.',
   ERR_VTU_VENDOR_REJECTED: 'The data network rejected that purchase. Your wallet was refunded.',
   ERR_VTU_UNAVAILABLE: 'Data purchases are temporarily unavailable. Please try again shortly.',
 

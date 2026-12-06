@@ -3,6 +3,7 @@ import { AI_BASE, API_BASE, WS_BASE, aiHealthURL } from '@/lib/service-urls';
 
 export { AI_BASE, API_BASE, WS_BASE };
 const DEFAULT_TIMEOUT_MS = 15_000;
+const FORM_REQUEST_TIMEOUT_MS = 28_000;
 let refreshInFlight: Promise<string | null> | null = null;
 
 export class ApiError extends Error {
@@ -123,14 +124,14 @@ export type AccountProfile = {
  * The single entry point for authenticated and public API calls.
  * It attaches the bearer token, rotates it once on 401, and normalizes errors.
  */
-export async function apiRequest(path: string, init: RequestInit = {}): Promise<Response> {
+export async function apiRequest(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
   const headers = new Headers(init.headers);
   const token = getAccessToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
   let response: Response;
   try {
-    response = await fetchWithTimeout(`${API_BASE}${path}`, { ...init, cache: init.cache ?? 'no-store', headers });
+    response = await fetchWithTimeout(`${API_BASE}${path}`, { ...init, cache: init.cache ?? 'no-store', headers }, timeoutMs);
   } catch (error) {
     throw networkError(error);
   }
@@ -145,7 +146,7 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
     if (rotated) {
       headers.set('Authorization', `Bearer ${rotated}`);
       try {
-        response = await fetchWithTimeout(`${API_BASE}${path}`, { ...init, cache: init.cache ?? 'no-store', headers });
+        response = await fetchWithTimeout(`${API_BASE}${path}`, { ...init, cache: init.cache ?? 'no-store', headers }, timeoutMs);
       } catch (error) {
         throw networkError(error);
       }
@@ -201,6 +202,12 @@ export async function apiPost<T>(path: string, body?: unknown, init: RequestInit
     headers: jsonHeaders(init.headers),
     body: body === undefined ? init.body : JSON.stringify(body),
   }));
+}
+
+export async function apiPostForm<T>(path: string, body: FormData, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.delete('Content-Type');
+  return parseResponse<T>(await apiRequest(path, { ...init, method: 'POST', headers, body }, FORM_REQUEST_TIMEOUT_MS));
 }
 
 export async function apiPatch<T>(path: string, body: unknown, init: RequestInit = {}): Promise<T> {

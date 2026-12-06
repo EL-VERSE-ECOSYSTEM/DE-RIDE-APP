@@ -9,7 +9,7 @@ import { WorkspaceShell } from '@/components/workspace-shell';
 
 type PaymentResult = {
   status: 'SUCCEEDED'; reference: string; amount_ngn: number; intent_type: string;
-  payment_intent_id: string; ticket_id?: string;
+  payment_intent_id: string; ticket_id?: string; receiver_otp?: string;
 };
 
 const destinations: Record<string, { href: string; label: string }> = {
@@ -84,6 +84,7 @@ export default function PaymentCallbackPage() {
         {result && <div className="payment-callback-receipt">
           <span>Amount confirmed <b>₦{result.amount_ngn.toLocaleString('en-NG')}</b></span>
           <span>Payment reference <code>{result.reference}</code></span>
+          {result.receiver_otp && <span>Parcel receiver code <b>{result.receiver_otp}</b></span>}
         </div>}
         <div className="console-actions" style={{ marginTop: 18 }}>
           {destination && destinationHref && <Link className="button-primary" href={destinationHref}>{destination.label}</Link>}
