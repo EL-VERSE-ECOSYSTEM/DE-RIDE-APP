@@ -1,10 +1,24 @@
 {
   "skills": {
+    "fastapi": {
+      "commit": "0124309edd2a59c8413716739e267c4f4e6e2d14",
+      "computedHash": "141f0146e357365d518029ccc74e5b0a256f9a352573c65856780995d1bea52c",
+      "skillPath": "fastapi/.agents/skills/fastapi/SKILL.md",
+      "source": "fastapi/fastapi",
+      "sourceType": "github"
+    },
     "fastapi-python": {
       "commit": "7682ca77710e0971eab4e0ae5dddfa281aea0ba5",
       "computedHash": "dcd375a6d6b3874ad5a11237399a20c851e6b221dee5dd3ad52a7d67bb3e53e8",
       "skillPath": "fastapi-python/SKILL.md",
       "source": "Mindrally/skills",
+      "sourceType": "github"
+    },
+    "fastapi-templates": {
+      "commit": "e66c24f24d475dff3d34cc3042038b4003ced44e",
+      "computedHash": "ff45d61c054d67cf62da1b1ce0107ac8185cf5061e80bbf38ac6156f4a5d0542",
+      "skillPath": "plugins/api-scaffolding/skills/fastapi-templates/SKILL.md",
+      "source": "wshobson/agents",
       "sourceType": "github"
     },
     "frontend-design": {
@@ -385,11 +399,32 @@
       "source": "vercel/next.js",
       "sourceType": "github"
     },
+    "streaming": {
+      "commit": "5823f991af77df7b89d4540d1e35ce36775b5aba",
+      "computedHash": "4174a9424c0335954ce79238d178cc41ed5e76767dc6ec84f678ad4adc17adb2",
+      "skillPath": "assistant-ui/skills/streaming/SKILL.md",
+      "source": "assistant-ui/skills",
+      "sourceType": "github"
+    },
     "supabase-postgres-best-practices": {
       "commit": "c9be0e931b7930f7d02126d04774d904c381e7d7",
       "computedHash": "3eb972c2d7c818e544e35cc33ea8d7147d4d78ae08142ef40037b0fbac7a2505",
       "skillPath": "skills/supabase-postgres-best-practices/SKILL.md",
       "source": "supabase/agent-skills",
+      "sourceType": "github"
+    },
+    "thread-list": {
+      "commit": "5823f991af77df7b89d4540d1e35ce36775b5aba",
+      "computedHash": "2a6e447da4f52f7ef0bdca822a5d152370126e9b8b53fe605e4545bf65cb8fea",
+      "skillPath": "assistant-ui/skills/thread-list/SKILL.md",
+      "source": "assistant-ui/skills",
+      "sourceType": "github"
+    },
+    "tools": {
+      "commit": "5823f991af77df7b89d4540d1e35ce36775b5aba",
+      "computedHash": "ca670e9129d2b7d7e6f5690477d0d91f4544479128f80dc00676756b381f9e45",
+      "skillPath": "assistant-ui/skills/tools/SKILL.md",
+      "source": "assistant-ui/skills",
       "sourceType": "github"
     },
     "vercel-composition-patterns": {
