@@ -208,11 +208,7 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		if persona == "" {
 			persona = "passenger"
 		}
-		baseURL := os.Getenv("AMEBO_BASE_URL")
-		if baseURL == "" {
-			baseURL = os.Getenv("AI_SERVICE_URL")
-		}
-		base := strings.TrimRight(baseURL, "/")
+		base := ameboServiceBaseURL()
 		secret := os.Getenv("INTERNAL_AI_SHARED_SECRET")
 		if base == "" || secret == "" {
 			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
@@ -290,11 +286,7 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		if persona == "" {
 			persona = "passenger"
 		}
-		baseURL := os.Getenv("AMEBO_BASE_URL")
-		if baseURL == "" {
-			baseURL = os.Getenv("AI_SERVICE_URL")
-		}
-		base := strings.TrimRight(baseURL, "/")
+		base := ameboServiceBaseURL()
 		secret := os.Getenv("INTERNAL_AI_SHARED_SECRET")
 		if base == "" || secret == "" {
 			return c.Status(503).JSON(errJSON("ERR_AMEBO_PROVIDER_UNAVAILABLE"))
@@ -361,6 +353,15 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 			"token_cost":                 2,
 		})
 	})
+}
+
+func ameboServiceBaseURL() string {
+	base := strings.TrimSpace(os.Getenv("AMEBO_BASE_URL"))
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("AI_SERVICE_URL"))
+	}
+	base = strings.TrimRight(base, "/")
+	return strings.TrimSuffix(base, "/ai/v1")
 }
 
 func reserveAmeboTokens(ctx context.Context, db *pgxpool.Pool, userID string, cost int) (ameboTokenReservation, error) {

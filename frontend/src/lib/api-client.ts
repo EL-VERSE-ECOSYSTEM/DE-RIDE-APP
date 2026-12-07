@@ -46,11 +46,16 @@ export function saveSession(tokens: { access_token: string; refresh_token: strin
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
-  if (init.signal) return fetch(url, init);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+    return await fetch(url, { ...init, signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new DOMException('Request timed out', 'TimeoutError');
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -58,7 +63,7 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
 
 function networkError(error: unknown, context: 'request' | 'refresh' = 'request'): ApiError {
   if (error instanceof ApiError) return error;
-  if (error instanceof DOMException && error.name === 'AbortError') {
+  if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
     return new ApiError('DE RIDE did not respond in time. Check your connection and try again.', 408);
   }
   return new ApiError(

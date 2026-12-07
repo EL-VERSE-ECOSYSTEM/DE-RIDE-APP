@@ -7,6 +7,30 @@ import (
 	"testing"
 )
 
+func TestAmeboServiceBaseURL(t *testing.T) {
+	tests := []struct {
+		name        string
+		ameboBase   string
+		aiService   string
+		wantBaseURL string
+	}{
+		{name: "uses AI service origin", aiService: " https://ai.example.test/ ", wantBaseURL: "https://ai.example.test"},
+		{name: "accepts AI API prefix", aiService: "https://ai.example.test/ai/v1/", wantBaseURL: "https://ai.example.test"},
+		{name: "explicit Amebo URL takes precedence", ameboBase: "https://amebo.example.test/ai/v1", aiService: "https://ignored.example.test", wantBaseURL: "https://amebo.example.test"},
+		{name: "missing service URL stays empty", wantBaseURL: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AMEBO_BASE_URL", tt.ameboBase)
+			t.Setenv("AI_SERVICE_URL", tt.aiService)
+			if got := ameboServiceBaseURL(); got != tt.wantBaseURL {
+				t.Fatalf("ameboServiceBaseURL() = %q, want %q", got, tt.wantBaseURL)
+			}
+		})
+	}
+}
+
 func TestAllocateAmeboTokens(t *testing.T) {
 	tests := []struct {
 		name               string

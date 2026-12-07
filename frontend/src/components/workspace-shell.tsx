@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, Bell, Menu, X } from 'lucide-react';
+import { ArrowLeft, Bell, CircleHelp, Menu, X } from 'lucide-react';
 import { AccountProfile, apiRequest, signOut } from '@/lib/api-client';
 import { RiderModeSwitcher } from '@/components/rider-mode-switcher';
 import { WorkspaceRoleSwitcher } from '@/components/workspace-role-switcher';
@@ -33,6 +33,7 @@ export function WorkspaceShell({ children, title, subtitle, role, backHref, acti
   const [notifications, setNotifications] = useState(0);
   const activeRole = role ?? profile?.active_role ?? 'PASSENGER';
   const items = navForRole(activeRole);
+  const isCurrent = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   useEffect(() => { setMenuOpen(false); }, [pathname]);
   useEffect(() => {
@@ -86,6 +87,22 @@ export function WorkspaceShell({ children, title, subtitle, role, backHref, acti
         </div>
       </header>
 
+      <div className="workspace-frame" data-role={activeRole}>
+        <aside className="workspace-sidebar">
+          <div className="workspace-sidebar-label">{t('Workspace')}</div>
+          <nav aria-label={t('Workspace')}>
+            {items.map(({ label, href, icon: Icon }) => (
+              <Link key={href} href={href} className={isCurrent(href) ? 'active' : ''} aria-current={isCurrent(href) ? 'page' : undefined}>
+                <Icon size={18} /><span>{t(label)}</span>
+              </Link>
+            ))}
+          </nav>
+          {!items.some((item) => item.href === '/support') && (
+            <Link className="workspace-sidebar-help" href="/support"><CircleHelp size={16} />{t('Support')}</Link>
+          )}
+        </aside>
+
+        <div className="workspace-content">
       {menuOpen && (
         <div className="workspace-drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setMenuOpen(false); }}>
           <aside className="workspace-drawer" aria-label={t('Workspace')}>
@@ -96,7 +113,7 @@ export function WorkspaceShell({ children, title, subtitle, role, backHref, acti
             </div>
             <nav>
               {items.map(({ label, href, icon: Icon }) => (
-                <Link key={href} href={href} className={pathname === href ? 'active' : ''}><Icon size={18} />{t(label)}</Link>
+                <Link key={href} href={href} className={isCurrent(href) ? 'active' : ''}><Icon size={18} />{t(label)}</Link>
               ))}
             </nav>
             <button type="button" className="drawer-signout" onClick={() => { void signOut().then(() => router.replace('/')); }}><ArrowLeft size={18} />{t('Sign out')}</button>
@@ -113,10 +130,12 @@ export function WorkspaceShell({ children, title, subtitle, role, backHref, acti
       </main>
 
       {footer && <div className="workspace-footer">{footer}</div>}
+      </div>
+      </div>
 
       <nav className="workspace-bottomnav" aria-label="Primary navigation">
         {items.slice(0, 5).map(({ label, href, icon: Icon }) => (
-          <Link key={href} href={href} className={pathname === href || pathname.startsWith(`${href}/`) ? 'active' : ''} aria-current={pathname === href ? 'page' : undefined}>
+          <Link key={href} href={href} className={isCurrent(href) ? 'active' : ''} aria-current={isCurrent(href) ? 'page' : undefined}>
             <Icon size={20} /><span>{t(label)}</span>
           </Link>
         ))}
