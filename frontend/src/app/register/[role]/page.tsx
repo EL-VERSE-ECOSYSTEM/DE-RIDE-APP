@@ -22,11 +22,6 @@ const ROLE_INFO: Record<string, { code: string; titleKey: string; introKey: stri
   'park-operator': { code: 'PARK_OPERATOR', titleKey: 'Park operator', introKey: 'Park operator intro', icon: <Building2 size={22} />, approvalRequired: true },
 };
 
-const roleLinks = [
-  ['passenger', 'Passenger'], ['driver', 'Driver'], ['biker', 'Biker'],
-  ['dispatch-rider', 'Dispatch rider'], ['dispatcher', 'Dispatcher'], ['park-operator', 'Park operator'],
-] as const;
-
 /** Accept the formats Nigerians actually type and store one canonical value. */
 function normalizePhone(value: string): string {
   const digits = value.replace(/\D/g, '');
@@ -293,9 +288,6 @@ export default function RoleRegistrationPage() {
         </>
       )}
 
-      <nav className="auth-role-nav" aria-label={t('Choose a registration')}>
-        {roleLinks.map(([path, label]) => <Link key={path} href={`/auth/register/${path}`} aria-current={path === role ? 'page' : undefined}>{t(label)}</Link>)}
-      </nav>
     </AuthShell>
   );
 
