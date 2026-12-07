@@ -8,8 +8,9 @@ import { ConfirmProvider } from '@/components/confirm-provider';
 import { CookieConsent } from '@/components/cookie-consent';
 import { AmeboSupportWidget } from '@/components/amebo-support-widget';
 import { RouteGuard } from '@/components/route-guard';
+import { appURL } from '@/lib/app-url';
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'),
+  metadataBase: appURL(),
   title: 'DE RIDE — Move with confidence',
   description: 'Bus travel, bike rides and parcel dispatch across Nigeria. Find live parks and book your next ride.',
   manifest: '/manifest.json',

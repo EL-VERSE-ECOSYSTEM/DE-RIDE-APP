@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
+import { appURL } from '@/lib/app-url';
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://de-ride-app.onrender.com';
+const APP_URL = appURL(process.env.NEXT_PUBLIC_APP_URL || 'https://de-ride-app.onrender.com').origin;
 
 export async function forwardGeocodingRequest(upstream: URL, kind: 'photon' | 'nominatim', signal?: AbortSignal) {
   try {
