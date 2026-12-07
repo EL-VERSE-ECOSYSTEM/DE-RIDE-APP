@@ -4,6 +4,7 @@ import { AI_BASE, API_BASE, WS_BASE, aiHealthURL } from '@/lib/service-urls';
 export { AI_BASE, API_BASE, WS_BASE };
 const DEFAULT_TIMEOUT_MS = 15_000;
 const FORM_REQUEST_TIMEOUT_MS = 28_000;
+export const AI_REQUEST_TIMEOUT_MS = 75_000;
 let refreshInFlight: Promise<string | null> | null = null;
 
 export class ApiError extends Error {
@@ -195,19 +196,19 @@ export async function apiGet<T>(path: string, init: RequestInit = {}): Promise<T
   return parseResponse<T>(await apiRequest(path, { ...init, method: 'GET' }));
 }
 
-export async function apiPost<T>(path: string, body?: unknown, init: RequestInit = {}): Promise<T> {
+export async function apiPost<T>(path: string, body?: unknown, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   return parseResponse<T>(await apiRequest(path, {
     ...init,
     method: 'POST',
     headers: jsonHeaders(init.headers),
     body: body === undefined ? init.body : JSON.stringify(body),
-  }));
+  }, timeoutMs));
 }
 
-export async function apiPostForm<T>(path: string, body: FormData, init: RequestInit = {}): Promise<T> {
+export async function apiPostForm<T>(path: string, body: FormData, init: RequestInit = {}, timeoutMs = FORM_REQUEST_TIMEOUT_MS): Promise<T> {
   const headers = new Headers(init.headers);
   headers.delete('Content-Type');
-  return parseResponse<T>(await apiRequest(path, { ...init, method: 'POST', headers, body }, FORM_REQUEST_TIMEOUT_MS));
+  return parseResponse<T>(await apiRequest(path, { ...init, method: 'POST', headers, body }, timeoutMs));
 }
 
 export async function apiPatch<T>(path: string, body: unknown, init: RequestInit = {}): Promise<T> {
@@ -265,13 +266,15 @@ export async function checkAIConnection(): Promise<AIConnection> {
   const direct = aiHealthURL();
   if (direct) {
     try {
-      const response = await fetchWithTimeout(direct, { cache: 'no-store' }, 6_000);
+      const response = await fetchWithTimeout(direct, { cache: 'no-store' }, 20_000);
       if (response.ok) {
-        const payload = await response.json().catch(() => null) as { provider_configured?: unknown } | null;
-        return {
-          online: true,
-          providerConfigured: typeof payload?.provider_configured === 'boolean' ? payload.provider_configured : null,
-        };
+        const payload = await response.json().catch(() => null) as { status?: unknown; provider_configured?: unknown } | null;
+        if (payload && typeof payload === 'object' && 'status' in payload) {
+          return {
+            online: payload.status === 'ok',
+            providerConfigured: typeof payload.provider_configured === 'boolean' ? payload.provider_configured : null,
+          };
+        }
       }
     } catch {
       // Cross-origin AI services may not expose CORS; the proxy below still
@@ -279,7 +282,7 @@ export async function checkAIConnection(): Promise<AIConnection> {
     }
   }
   try {
-    const response = await fetchWithTimeout('/api/ai/health', { cache: 'no-store' }, 8_000);
+    const response = await fetchWithTimeout('/api/ai/health', { cache: 'no-store' }, 20_000);
     if (!response.ok) return { online: false, providerConfigured: null };
     const payload = await response.json() as { online?: unknown; provider_configured?: unknown };
     return {

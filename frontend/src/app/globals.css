@@ -889,3 +889,75 @@ html[data-theme="light"] .withdraw-destination b{color:#0f4d4f}
 .route-guard small{color:#8fa4ab;font-size:10px}
 html[data-theme="light"] .route-guard{background:radial-gradient(ellipse at 50% 32%,#1a7d821c,transparent 50%),#f4f8f7;color:#15262a}
 html[data-theme="light"] .route-guard small{color:#63777d}
+
+/* Give the route-search and live map a clearer first-screen hierarchy. */
+.landing{max-width:1540px;padding-inline:clamp(22px,4.2vw,72px)}
+.landing-nav{gap:20px}
+.landing .nav-links a,.landing .nav-login{font-size:12px}
+.landing .hero-section{padding-block:66px 58px}
+.landing .hero-copy h1{max-width:13ch;font-size:clamp(48px,5vw,72px);line-height:1.02}
+.landing .hero-sub{max-width:540px;font-size:16px;line-height:1.65}
+.landing .route-search{padding:18px 18px 12px;border-radius:14px}
+.landing .route-search-title{font-size:14px}
+.landing .route-fields{grid-template-columns:minmax(115px,.78fr) repeat(2,minmax(130px,1fr)) auto;gap:9px}
+.landing .route-fields label,.landing .route-fields>.geo-field{height:60px;padding-inline:12px}
+.landing .route-fields label>span,.landing .geo-field-label{font-size:9px}
+.landing .route-fields input,.landing .route-fields select,.landing .geo-input-wrap input{font-size:12px}
+.landing .search-cta{height:60px;min-height:60px;padding-inline:16px;font-size:11px}
+.landing .quick-routes,.landing .route-location-hint{font-size:10px}
+.landing .hero-trust span{font-size:11px}
+.landing .map-panel{height:270px}
+.landing .preview-head{padding:17px 19px 14px}
+.landing .preview-head h3{font-size:18px}
+.landing .preview-head p{font-size:11px}
+.landing .boarding-main>b{font-size:12px}
+.landing .boarding-main>small{font-size:10px}
+.landing .telemetry-legend{font-size:9px}
+.landing .ticker{min-height:100px;padding:18px 22px}
+.landing .ticker-label,.landing .ticker>div>span{font-size:10px}
+.landing .ticker>div>b{font-size:24px}
+.landing .ticker-source{font-size:9px}
+.landing .content-section{padding-top:96px}
+.landing .section-intro{max-width:740px;margin-bottom:38px}
+.landing .section-intro h2,.landing .ticket-copy h2,.landing .safety-copy h2{font-size:clamp(30px,3.4vw,44px)}
+.landing .section-intro>p{font-size:15px;line-height:1.7}
+.landing .role-detail>p,.landing .dual-card>p{font-size:13px;line-height:1.7}
+.landing .role-detail li,.landing .ticket-copy li{font-size:12px}
+.landing .dual-card{padding:27px}
+.landing .dual-card h2{font-size:27px}
+.landing .amebo-chat p{font-size:11px}
+.landing .safety-copy>p{font-size:12px}
+.landing .safety-points span{font-size:11px}
+.landing .landing-footer a,.landing .footer-main>div>b{font-size:11px}
+.landing .footer-about p{font-size:12px}
+.amebo-connection-retry{display:inline-flex;align-items:center;gap:5px;margin-top:8px;padding:0;border:0;background:transparent;color:#9fe8e2;font-size:11px;cursor:pointer}
+.amebo-connection-retry:disabled{opacity:.65;cursor:wait}
+.amebo-connection-retry:focus-visible{outline:2px solid #55c7c6;outline-offset:3px}
+
+@media(max-width:1190px){
+  .landing .route-fields{grid-template-columns:1fr 1fr}
+}
+@media(max-width:820px){
+  .landing .hero-grid{grid-template-columns:1fr}
+  .landing .hero-copy{max-width:720px}
+  .landing .live-preview{width:100%;max-width:720px;justify-self:start}
+  .landing .map-panel{height:300px}
+}
+@media(max-width:680px){
+  .landing{padding-inline:17px}
+  .landing .hero-section{padding-block:42px 35px}
+  .landing .hero-copy h1{max-width:12ch;font-size:clamp(43px,10vw,58px)}
+  .landing .hero-sub{font-size:15px}
+  .landing .route-search{padding:14px}
+  .landing .route-fields{grid-template-columns:1fr 1fr}
+  .landing .route-fields label,.landing .route-fields>.geo-field{height:58px}
+  .landing .search-cta{height:52px;min-height:52px}
+  .landing .map-panel{height:240px}
+  .landing .content-section{padding-top:68px}
+  .landing .section-intro>p{font-size:13px}
+  .landing .dual-card{padding:20px}
+  .landing .footer-main a,.landing .footer-main>div>b{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){
+  .landing .brand-emblem img{animation:none}
+}

@@ -224,12 +224,18 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Internal-Secret", secret)
-		resp, err := (&http.Client{Timeout: 35 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return restoreAndRespond(504, "ERR_AMEBO_PROVIDER_TIMEOUT")
+			}
 			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return restoreAndRespond(502, "ERR_AMEBO_PROVIDER_FAILED")
 		}
@@ -321,11 +327,17 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		}
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("X-Internal-Secret", secret)
-		resp, err := (&http.Client{Timeout: 25 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return restoreAndRespond(504, "ERR_AMEBO_PROVIDER_TIMEOUT")
+			}
 			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
+		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 		if err != nil || len(raw) > 1<<20 {
 			return restoreAndRespond(502, "ERR_AMEBO_PROVIDER_FAILED")

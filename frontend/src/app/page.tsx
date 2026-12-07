@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ArrowDown, ArrowRight, ArrowUpRight, Bike, Check, ChevronDown, Clock3, Headphones, MapPin, MapPinned, Menu, Mic2, Package, Play, Radio, ShieldCheck, Smartphone, Speaker, Users, Wallet, X } from 'lucide-react';
@@ -34,16 +34,41 @@ export default function Home() {
   const [destinationPlace, setDestinationPlace] = useState<GeocodedPlace | null>(null);
   const [routeStatus, setRouteStatus] = useState('');
   const [summary, setSummary] = useState<Record<string, number | string>>({});
+  const [parksLoading, setParksLoading] = useState(true);
+  const [parksError, setParksError] = useState('');
+  const [summaryError, setSummaryError] = useState('');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<Event | null>(null);
 
+  const loadLandingData = useCallback(async () => {
+    setParksLoading(true);
+    setParksError('');
+    setSummaryError('');
+    const [parkResult, summaryResult] = await Promise.allSettled([
+      apiGet<{ parks?: Park[] }>('/parks'),
+      apiGet<Record<string, number | string>>('/parks/summary'),
+    ]);
+    if (parkResult.status === 'fulfilled') {
+      setParks(parkResult.value.parks ?? []);
+    } else {
+      setParks([]);
+      setParksError(parkResult.reason instanceof Error ? parkResult.reason.message : 'Park information is temporarily unavailable.');
+    }
+    if (summaryResult.status === 'fulfilled') {
+      setSummary(summaryResult.value);
+    } else {
+      setSummary({});
+      setSummaryError(summaryResult.reason instanceof Error ? summaryResult.reason.message : 'Live service data is temporarily unavailable.');
+    }
+    setParksLoading(false);
+  }, []);
+
   useEffect(() => {
-    void apiGet<{ parks?: Park[] }>('/parks').then((data) => setParks(data.parks ?? [])).catch(() => setParks([]));
-    void apiGet<Record<string, number | string>>('/parks/summary').then(setSummary).catch(() => undefined);
+    void loadLandingData();
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
     window.addEventListener('beforeinstallprompt', onInstall);
     return () => window.removeEventListener('beforeinstallprompt', onInstall);
-  }, []);
+  }, [loadLandingData]);
 
   const parkNames = useMemo(() => [...new Set(parks.map(p => p.name ?? p.park_name ?? '').filter(Boolean))], [parks]);
   async function install() {
@@ -58,11 +83,11 @@ export default function Home() {
     </header>
 
     <section className="hero-section" id="how-it-works"><div className="hero-grid"><div className="hero-copy"><div className="eyebrow"><span className="pulse-dot"/> {t('eyebrow')}</div><h1>{t('headline')}<br/><em>{t('headlineAccent')}</em></h1><p className="hero-sub">{t('description')}</p>
-        <form className="route-search" onSubmit={async e => { e.preventDefault(); setRouteStatus(''); if (!destination.trim()) { setRouteStatus('Enter a destination to locate it on the map.'); return; } try { const place = await searchNominatimStructured(destinationPlace?.city ?? destination, state); if (place) setDestinationPlace(place); else if (!destinationPlace) { setRouteStatus('No structured address match found. Choose a suggestion from Photon.'); return; } } catch { if (!destinationPlace) { setRouteStatus('Address lookup is temporarily unavailable.'); return; } } document.querySelector('#live-parks')?.scrollIntoView({ behavior: 'smooth' }); }}><div className="route-search-title"><MapPin size={17}/> {t('findRide')} <span>LIVE PARKS</span></div><div className="route-fields"><label><span>{t('state')}</span><select aria-label={t('state')} value={state} onChange={e => {setState(e.target.value);setDestinationPlace(null);}}><option>All 36 States + FCT</option>{states.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15}/></label><GeoSearchInput label={t('origin')} placeholder={t('search')} value={origin} onChange={value => {setOrigin(value);setOriginPlace(null);}} onSelect={place => {setOrigin(place.label.split(',')[0]);setOriginPlace(place);}}/><GeoSearchInput label={t('destination')} placeholder={t('search')} value={destination} onChange={value => {setDestination(value);setDestinationPlace(null);}} onSelect={place => {setDestination(place.label.split(',')[0]);setDestinationPlace(place);}}/><button className="cta search-cta" type="submit">{t('findBuses')} <ArrowRight size={17}/></button></div><div className="quick-routes"><span>{t('parkDirectory')}</span><span>{parkNames.length ? `${parkNames.length} parks loaded` : 'Searching registered parks…'}</span><span className="route-location-hint">Photon search · click map to reverse locate</span></div>{routeStatus && <p className="route-status" role="status">{routeStatus}</p>}</form>
+        <form className="route-search" onSubmit={async e => { e.preventDefault(); setRouteStatus(''); if (!destination.trim()) { setRouteStatus('Enter a destination to locate it on the map.'); return; } try { const place = await searchNominatimStructured(destinationPlace?.city ?? destination, state); if (place) setDestinationPlace(place); else if (!destinationPlace) { setRouteStatus('No structured address match found. Choose a suggestion from Photon.'); return; } } catch { if (!destinationPlace) { setRouteStatus('Address lookup is temporarily unavailable.'); return; } } document.querySelector('#live-parks')?.scrollIntoView({ behavior: 'smooth' }); }}><div className="route-search-title"><MapPin size={17}/> {t('findRide')} <span>LIVE PARKS</span></div><div className="route-fields"><label><span>{t('state')}</span><select aria-label={t('state')} value={state} onChange={e => {setState(e.target.value);setDestinationPlace(null);}}><option>All 36 States + FCT</option>{states.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15}/></label><GeoSearchInput label={t('origin')} placeholder={t('search')} value={origin} onChange={value => {setOrigin(value);setOriginPlace(null);}} onSelect={place => {setOrigin(place.label.split(',')[0]);setOriginPlace(place);}}/><GeoSearchInput label={t('destination')} placeholder={t('search')} value={destination} onChange={value => {setDestination(value);setDestinationPlace(null);}} onSelect={place => {setDestination(place.label.split(',')[0]);setDestinationPlace(place);}}/><button className="cta search-cta" type="submit">{t('findBuses')} <ArrowRight size={17}/></button></div><div className="quick-routes"><span>{t('parkDirectory')}</span><span>{parksLoading ? 'Connecting to park services…' : parksError ? 'Park service unavailable' : `${parkNames.length} parks loaded`}</span>{parksError && <button type="button" onClick={() => void loadLandingData()} disabled={parksLoading}>Retry</button>}<span className="route-location-hint">Photon search · click map to reverse locate</span></div>{parksError && <p className="route-status" role="alert">{parksError}</p>}{routeStatus && <p className="route-status" role="status">{routeStatus}</p>}</form>
         <div className="hero-trust"><span><ShieldCheck size={17}/> {t('verified')}</span><span><Smartphone size={17}/> {t('offline')}</span><span><Radio size={17}/> {t('updates')}</span></div>
       </div><div className="live-preview"><div className="preview-head"><div><span className="live-pill"><i/> LIVE PARK MAP</span><h3>Registered DE RIDE parks</h3><p>{parks.length} park records · select any map point to reverse locate</p></div><button aria-label="Listen to map instructions" onClick={() => speakText(t('Map audio'), language)}><Headphones size={18}/></button></div><div className="map-panel"><ParkMap parks={parks.map(p => ({ id: p.id, name: p.name ?? p.park_name ?? 'Bus park', state_code: p.state_code, latitude: p.latitude, longitude: p.longitude }))} origin={originPlace} destination={destinationPlace} onReverse={(place,error) => { if (error) setRouteStatus(error); else if (place) { setDestinationPlace(place); setDestination(place.city ? `${place.city}${place.state ? `, ${place.state}` : ''}` : place.label); setRouteStatus(`Map location: ${place.label}`); } }}/></div><div className="boarding-card"><div className="bus-avatar"><MapPinned size={20}/></div><div className="boarding-main"><b>{destinationPlace?.city ?? 'Choose a route'} <span><Check size={12}/> OpenStreetMap</span></b><small>{originPlace?.label ?? `${parkNames.length} registered parks available`}</small><div className="seat-progress"><span/><span/><span/><span/><span/><span/><span/><span/><span/><span/><span/><span className="empty"/><span className="empty"/><span className="empty"/></div><small>Park locations from DE RIDE API · Photon autocomplete</small></div><div className="boarding-lock"><Clock3 size={13}/> Nominatim<br/><small>on demand</small></div></div><div className="telemetry-legend"><span><MapPin size={13}/> DE RIDE parks</span><span><MapPinned size={13}/> Photon locations</span><span><span className="legend-dot"/> Nominatim address</span></div></div></div></section>
 
-    <section className="ticker" id="live-parks"><div className="ticker-label"><span className="pulse-dot"/> NATIONWIDE NETWORK</div><div><b>{summary.active_parks ?? summary.activeParks ?? '—'}</b><span>Active parks<br/>Lagos &amp; Ogun</span></div><div><b>{summary.nationwide_parks ?? summary.nationwideParks ?? '—'}</b><span>Nationwide<br/>36 states + FCT</span></div><div><b>{summary.verified_buses ?? summary.verifiedBuses ?? '—'}</b><span>Verified buses<br/>boarding now</span></div><div><b>{summary.online_riders ?? summary.onlineRiders ?? '—'}</b><span>Bikers &amp; dispatch<br/>riders online</span></div><div><b>{summary.average_wait_saved ?? '—'}<small>{summary.average_wait_saved ? ' min' : ''}</small></b><span>Average wait<br/>time saved</span></div><span className="ticker-source">Live service data</span></section>
+    <section className="ticker" id="live-parks"><div className="ticker-label"><span className="pulse-dot"/> NATIONWIDE NETWORK</div><div><b>{summary.active_parks ?? summary.activeParks ?? '—'}</b><span>Active parks<br/>Lagos &amp; Ogun</span></div><div><b>{summary.nationwide_parks ?? summary.nationwideParks ?? '—'}</b><span>Nationwide<br/>36 states + FCT</span></div><div><b>{summary.verified_buses ?? summary.verifiedBuses ?? '—'}</b><span>Verified buses<br/>boarding now</span></div><div><b>{summary.online_riders ?? summary.onlineRiders ?? '—'}</b><span>Bikers &amp; dispatch<br/>riders online</span></div><div><b>{summary.average_wait_saved ?? '—'}<small>{summary.average_wait_saved ? ' min' : ''}</small></b><span>Average wait<br/>time saved</span></div><span className="ticker-source">{summaryError ? 'Live data unavailable' : 'Live service data'}</span></section>
 
     <section className="content-section" id="portals"><div className="section-intro"><div className="eyebrow">ONE ECOSYSTEM · SIX PORTALS</div><h2>Every journey has a better way.</h2><p>One connected network for passengers, transport teams and the people who keep Nigeria moving.</p></div><RoleShowcaseTabs/></section>
 

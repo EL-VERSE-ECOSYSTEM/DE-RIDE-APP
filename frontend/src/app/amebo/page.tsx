@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Bot, Mic, RefreshCw, Send, Square, Volume2, Wallet } from 'lucide-react';
-import { AccountProfile, AIConnection, apiGet, apiPost, apiPostForm, checkAIConnection } from '@/lib/api-client';
+import { AccountProfile, AIConnection, AI_REQUEST_TIMEOUT_MS, apiGet, apiPost, apiPostForm, checkAIConnection } from '@/lib/api-client';
 import { useLanguage } from '@/components/language-provider';
 import type { Language } from '@/lib/translations';
 import { speakText } from '@/components/language-controls';
@@ -33,6 +33,7 @@ export default function AmeboPage() {
   const [notice, setNotice] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK'>('WALLET');
   const [ai, setAI] = useState<AIConnection | null>(null);
+  const [aiChecking, setAIChecking] = useState(true);
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [recording, setRecording] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -42,9 +43,22 @@ export default function AmeboPage() {
 
   useEffect(() => {
     let alive = true;
-    void checkAIConnection().then((result) => { if (alive) setAI(result); });
+    void checkAIConnection().then((result) => {
+      if (alive) {
+        setAI(result);
+        setAIChecking(false);
+      }
+    });
     return () => { alive = false; };
   }, []);
+
+  async function recheckAI() {
+    setAIChecking(true);
+    setAI(null);
+    const result = await checkAIConnection();
+    setAI(result);
+    setAIChecking(false);
+  }
 
   useEffect(() => {
     setVoiceSupported(typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== 'undefined');
@@ -79,8 +93,9 @@ export default function AmeboPage() {
     if (!message.trim() || busy || recording) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      const result = await apiPost<ChatResult>('/amebo/chat', { message: message.trim(), mode: 'TEXT', language: replyLanguage });
+      const result = await apiPost<ChatResult>('/amebo/chat', { message: message.trim(), mode: 'TEXT', language: replyLanguage }, {}, AI_REQUEST_TIMEOUT_MS);
       setReply(result);
+      setAI({ online: true, providerConfigured: true });
       setMessage('');
       await load();
     } catch (error) {
@@ -101,7 +116,8 @@ export default function AmeboPage() {
       const form = new FormData();
       form.set('audio', audio, 'amebo-voice');
       form.set('language', replyLanguage);
-      setReply(await apiPostForm<ChatResult>('/amebo/voice', form));
+      setReply(await apiPostForm<ChatResult>('/amebo/voice', form, {}, AI_REQUEST_TIMEOUT_MS));
+      setAI({ online: true, providerConfigured: true });
       await load();
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Amebo could not process that recording.');
@@ -197,7 +213,10 @@ export default function AmeboPage() {
           <strong style={{ fontSize: 14, color: ai === null ? undefined : ai.online ? '#69d3a9' : '#ff9f96' }}>
             {ai === null ? 'Checking…' : ai.online ? 'Online' : 'Unavailable'}
           </strong>
-          <small>{ai === null ? 'Connecting to the Amebo service' : ai.online ? (ai.providerConfigured === false ? 'Service reachable · model key missing' : 'Live Amebo provider connected') : 'Replies may be temporarily unavailable'}</small>
+          <small>{ai === null ? 'Connecting to the Amebo service; startup may take a moment' : ai.online ? (ai.providerConfigured === false ? 'Service reachable · model key missing' : ai.providerConfigured ? 'Amebo provider is ready' : 'Service reachable · provider status unknown') : 'Replies may be temporarily unavailable'}</small>
+          <button type="button" className="amebo-connection-retry" onClick={() => void recheckAI()} disabled={aiChecking}>
+            <RefreshCw size={12} /> {aiChecking ? 'Checking…' : 'Check connection'}
+          </button>
         </article>
       </div>
 

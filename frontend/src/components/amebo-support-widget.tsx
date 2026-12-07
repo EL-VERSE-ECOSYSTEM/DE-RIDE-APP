@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Bot, CircleHelp, LifeBuoy, MessageCircle, Send, X } from 'lucide-react';
-import { apiRequest, checkAIConnection, hasSession } from '@/lib/api-client';
+import { AIConnection, AI_REQUEST_TIMEOUT_MS, apiRequest, checkAIConnection, hasSession } from '@/lib/api-client';
 import { friendlyError } from '@/lib/error-messages';
 import { useLanguage } from '@/components/language-provider';
 
@@ -17,7 +17,7 @@ export function AmeboSupportWidget() {
   const [reply, setReply] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [aiOnline, setAIOnline] = useState<boolean | null>(null);
+  const [aiOnline, setAIOnline] = useState<AIConnection | null>(null);
 
   useEffect(() => {
     const publicSurface = ['/auth', '/login', '/register'].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
@@ -32,7 +32,7 @@ export function AmeboSupportWidget() {
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    void checkAIConnection().then((result) => { if (alive) setAIOnline(result.online); });
+    void checkAIConnection().then((result) => { if (alive) setAIOnline(result); });
     return () => { alive = false; };
   }, [open]);
 
@@ -42,10 +42,11 @@ export function AmeboSupportWidget() {
     if (!text || busy) return;
     setBusy(true); setError(''); setReply('');
     try {
-      const response = await apiRequest('/amebo/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, language, mode: 'TEXT' }) });
+      const response = await apiRequest('/amebo/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, language, mode: 'TEXT' }) }, AI_REQUEST_TIMEOUT_MS);
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || data.error || 'Amebo is unavailable.');
       setReply(data.reply || 'I’m here. What would you like to know?'); setMessage('');
+      setAIOnline({ online: true, providerConfigured: true });
     } catch (cause) {
       setError(friendlyError(cause instanceof Error ? cause.message : '', 'Amebo couldn’t reply just now. Please try again.'));
     } finally { setBusy(false); }
@@ -55,7 +56,7 @@ export function AmeboSupportWidget() {
 
   return <div className="assistant-widget">
     {open && <section className="assistant-panel" aria-label="Amebo and support">
-      <header className="assistant-panel-head"><span className="assistant-avatar"><Bot size={18}/></span><div><b>Amebo</b><small>{aiOnline === null ? 'Checking AI service…' : aiOnline ? 'AI service online · DE RIDE travel companion' : 'AI service unavailable · support still works'}</small></div><button type="button" onClick={() => setOpen(false)} aria-label="Close assistant"><X size={17}/></button></header>
+      <header className="assistant-panel-head"><span className="assistant-avatar"><Bot size={18}/></span><div><b>Amebo</b><small>{aiOnline === null ? 'Checking AI service…' : !aiOnline.online ? 'AI service unavailable · support still works' : aiOnline.providerConfigured === false ? 'Service online · model key missing' : aiOnline.providerConfigured ? 'Amebo is ready · DE RIDE travel companion' : 'Service online · provider status unknown'}</small></div><button type="button" onClick={() => setOpen(false)} aria-label="Close assistant"><X size={17}/></button></header>
       <div className="assistant-panel-body"><p className="assistant-greeting">Hi, I’m Amebo. Need a travel tip or help finding the right place?</p>
         {reply && <p className="assistant-reply" aria-live="polite">{reply}</p>}
         {error && <p className="assistant-error" role="alert">{error}</p>}

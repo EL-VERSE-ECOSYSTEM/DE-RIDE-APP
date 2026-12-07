@@ -26,7 +26,7 @@ cd ai && uvicorn app.main:app --reload
 cd frontend && npm ci && npm run dev
 ```
 
-The current Go API implements database health, park reads, Argon2id password registration/login, email OTP verification, active-role JWT validation, rider-mode switching, and assigned-operator capacity/departure updates. The cooldown is enforced in Postgres so it holds across API restarts. Amebo chat, trivia, and voice transcription call Groq when configured; its internal key is mandatory. Offline ticket helpers verify RSA-2048 / SHA-256 signed payloads and manual ticket checksums. The booking screen renders signed QR tickets with the DE RIDE mark, and uses idempotent checkout plus a server-side seat recheck.
+The current Go API implements database health, park reads, Argon2id password registration/login, email OTP verification, active-role JWT validation, rider-mode switching, and assigned-operator capacity/departure updates. The cooldown is enforced in Postgres so it holds across API restarts. Amebo chat and voice requests allow up to 60 seconds for the AI provider; the frontend allows 75 seconds so slow model startup does not look like a failed reply. Provider timeouts return a specific error and restore reserved tokens. Amebo chat, trivia, and voice transcription call Groq when configured; its internal key is mandatory. Offline ticket helpers verify RSA-2048 / SHA-256 signed payloads and manual ticket checksums. The booking screen renders signed QR tickets with the DE RIDE mark, and uses idempotent checkout plus a server-side seat recheck.
 
 ## Financial and safety invariants
 

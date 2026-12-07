@@ -16,7 +16,7 @@ export async function GET() {
   try {
     const response = await fetch(target, {
       cache: 'no-store',
-      signal: AbortSignal.timeout(6_000),
+      signal: AbortSignal.timeout(20_000),
       headers: { Accept: 'application/json' },
     });
     const payload = await response.json().catch(() => null) as { status?: unknown; provider_configured?: unknown } | null;

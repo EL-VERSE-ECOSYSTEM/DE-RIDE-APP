@@ -84,6 +84,7 @@ const messages: Record<string, string> = {
   ERR_AMEBO_INSUFFICIENT_TOKENS: 'You’re out of Amebo tokens for now. Check the token packs to keep chatting.',
   ERR_AMEBO_PROVIDER_UNAVAILABLE: 'Amebo is temporarily unavailable. Refresh your balance before trying again.',
   ERR_AMEBO_PROVIDER_FAILED: 'Amebo couldn’t finish that reply. Refresh your balance before trying again.',
+  ERR_AMEBO_PROVIDER_TIMEOUT: 'Amebo took too long to reply. Your tokens were returned; please try again.',
   ERR_AMEBO_REQUEST_INVALID: 'Choose a supported language and try again.',
   ERR_AMEBO_AUDIO_INVALID: 'We couldn’t read that recording. Record a new message and try again.',
   ERR_AMEBO_AUDIO_TOO_LARGE: 'That recording is too large. Keep it under 5 MB and try again.',
