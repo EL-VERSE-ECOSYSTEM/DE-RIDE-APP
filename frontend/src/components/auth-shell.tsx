@@ -12,7 +12,7 @@ type AuthPoint = { icon: React.ReactNode; label: string };
  * Shared two-column shell for login and registration. Keeps the brand story,
  * language/voice controls, and card structure identical across auth screens.
  */
-export function AuthShell({ eyebrow, title, description, points, backLabel, cardEyebrow, cardTitle, cardDescription, children, footer }: {
+export function AuthShell({ eyebrow, title, description, points, backLabel, cardEyebrow, cardTitle, cardDescription, children, footer, role }: {
   eyebrow: string;
   title: React.ReactNode;
   description: string;
@@ -23,10 +23,11 @@ export function AuthShell({ eyebrow, title, description, points, backLabel, card
   cardDescription: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  role?: string;
 }) {
   const { t } = useLanguage();
   return (
-    <main className="auth-shell">
+    <main className="auth-shell" data-role={role}>
       <section className="auth-shell__visual">
         <div className="auth-shell__toolbar">
           <LanguageControls showConnection />

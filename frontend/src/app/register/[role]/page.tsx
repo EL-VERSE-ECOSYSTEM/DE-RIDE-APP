@@ -152,6 +152,7 @@ export default function RoleRegistrationPage() {
 
   const shell = (
     <AuthShell
+      role={info.code}
       eyebrow={t('Role registration')}
       title={<>Create your<br /><em>{t(info.titleKey)}</em> account.</>}
       description={t(info.introKey)}
