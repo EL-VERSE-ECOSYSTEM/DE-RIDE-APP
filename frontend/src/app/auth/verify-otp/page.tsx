@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, LoaderCircle, LockKeyhole, Mail, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { AuthShell } from '@/components/auth-shell';
 import { useLanguage } from '@/components/language-provider';
-import { ApiError, apiPost, fetchProfile, retryAfterSeconds, saveSession } from '@/lib/api-client';
+import { ApiError, apiPost, fetchProfile, OTP_REQUEST_TIMEOUT_MS, retryAfterSeconds, saveSession } from '@/lib/api-client';
 import { languages, type Language } from '@/lib/translations';
 
 type TokenResponse = { access_token: string; refresh_token: string; active_role: string };
@@ -60,8 +60,8 @@ export default function VerifyOtpPage() {
     setNotice('');
     setRateLimitSeconds(0);
     try {
-      await apiPost('/auth/verify-otp/resend', { email: email.trim().toLowerCase() });
-      setNotice(t('A new code is on its way if this account still needs verification.'));
+      await apiPost('/auth/verify-otp/resend', { email: email.trim().toLowerCase() }, {}, OTP_REQUEST_TIMEOUT_MS);
+      setNotice(t('If an eligible account uses this email, a verification code will be sent.'));
       setResendIn(60);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : t('We could not send a new code. Try again.'));

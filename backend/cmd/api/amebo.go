@@ -213,8 +213,20 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 		if base == "" || secret == "" {
 			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
 		}
-		body, _ := json.Marshal(map[string]string{"message": in.Message, "language": in.Language, "persona": persona})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/ai/v1/chat", bytes.NewReader(body))
+		requestBody, err := json.Marshal(map[string]any{
+			"message":  in.Message,
+			"language": in.Language,
+			"persona":  persona,
+			"client_context": map[string]string{
+				"device":       clientHint(c.Get("X-Client-Device"), "mobile", "tablet", "desktop"),
+				"viewport":     clientHint(c.Get("X-Client-Viewport"), "compact", "regular", "wide"),
+				"window_state": clientHint(c.Get("X-Client-Window"), "visible", "hidden"),
+			},
+		})
+		if err != nil {
+			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/ai/v1/chat", bytes.NewReader(requestBody))
 		if err != nil {
 			return restoreAndRespond(503, "ERR_AMEBO_PROVIDER_UNAVAILABLE")
 		}
@@ -292,7 +304,10 @@ func registerAmeboRoutes(secure fiber.Router, db *pgxpool.Pool) {
 			return c.Status(503).JSON(errJSON("ERR_AMEBO_PROVIDER_UNAVAILABLE"))
 		}
 
-		payload, contentType, err := ameboVoicePayload(audioBytes, filename, mediaType, language, persona)
+		clientDevice := clientHint(c.Get("X-Client-Device"), "mobile", "tablet", "desktop")
+		clientViewport := clientHint(c.Get("X-Client-Viewport"), "compact", "regular", "wide")
+		clientWindow := clientHint(c.Get("X-Client-Window"), "visible", "hidden")
+		payload, contentType, err := ameboVoicePayload(audioBytes, filename, mediaType, language, persona, clientDevice, clientViewport, clientWindow)
 		if err != nil {
 			return c.Status(500).JSON(errJSON("ERR_AMEBO_REQUEST_FAILED"))
 		}
@@ -433,7 +448,7 @@ func ameboAudioFormat(contentType string) (string, string, bool) {
 	return filename, strings.ToLower(mediaType), true
 }
 
-func ameboVoicePayload(audio []byte, filename, mediaType, language, persona string) (*bytes.Buffer, string, error) {
+func ameboVoicePayload(audio []byte, filename, mediaType, language, persona, device, viewport, windowState string) (*bytes.Buffer, string, error) {
 	payload := &bytes.Buffer{}
 	writer := multipart.NewWriter(payload)
 	header := make(textproto.MIMEHeader)
@@ -452,10 +467,30 @@ func ameboVoicePayload(audio []byte, filename, mediaType, language, persona stri
 	if err = writer.WriteField("persona", persona); err != nil {
 		return nil, "", fmt.Errorf("write amebo persona: %w", err)
 	}
+	if err = writer.WriteField("client_device", device); err != nil {
+		return nil, "", fmt.Errorf("write amebo client device: %w", err)
+	}
+	if err = writer.WriteField("client_viewport", viewport); err != nil {
+		return nil, "", fmt.Errorf("write amebo client viewport: %w", err)
+	}
+	if err = writer.WriteField("client_window_state", windowState); err != nil {
+		return nil, "", fmt.Errorf("write amebo client window state: %w", err)
+	}
 	if err = writer.Close(); err != nil {
 		return nil, "", fmt.Errorf("close amebo voice payload: %w", err)
 	}
+
 	return payload, writer.FormDataContentType(), nil
+}
+
+func clientHint(value string, allowed ...string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	for _, candidate := range allowed {
+		if value == candidate {
+			return value
+		}
+	}
+	return "unknown"
 }
 
 func restoreAmeboTokens(db *pgxpool.Pool, userID string, reservation ameboTokenReservation) error {

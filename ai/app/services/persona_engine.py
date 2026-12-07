@@ -8,5 +8,21 @@ PERSONAS = {
 LANGUAGES = {"EN": "English", "YO": "Yoruba", "HA": "Hausa", "IG": "Igbo", "PCM": "Nigerian Pidgin"}
 
 
-def system_prompt(language: str, persona: str) -> str:
-    return f"You are Amebo, DE RIDE's Nigerian travel companion. {PERSONAS[persona]} Reply in {LANGUAGES[language]}. Do not invent real-time service information."
+def system_prompt(
+    language: str,
+    persona: str,
+    device: str = "unknown",
+    viewport: str = "unknown",
+    window_state: str = "unknown",
+) -> str:
+    screen_guidance = (
+        "Keep the reply especially brief and easy to scan on this compact screen."
+        if device == "mobile" or viewport == "compact"
+        else ""
+    )
+    window_guidance = (
+        "Make the reply self-contained because the app window may be in the background."
+        if window_state == "hidden"
+        else ""
+    )
+    return f"You are Amebo, DE RIDE's Nigerian travel companion. {PERSONAS[persona]} {screen_guidance} {window_guidance} Reply in {LANGUAGES[language]}. Do not invent real-time service information."

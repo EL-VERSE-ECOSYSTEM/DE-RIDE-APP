@@ -1,9 +1,11 @@
 import { friendlyError } from '@/lib/error-messages';
+import { clientContextHeaders } from '@/lib/client-context';
 import { AI_BASE, API_BASE, WS_BASE, aiHealthURL } from '@/lib/service-urls';
 
 export { AI_BASE, API_BASE, WS_BASE };
 const DEFAULT_TIMEOUT_MS = 15_000;
 const FORM_REQUEST_TIMEOUT_MS = 28_000;
+export const OTP_REQUEST_TIMEOUT_MS = 25_000;
 export const AI_REQUEST_TIMEOUT_MS = 75_000;
 let refreshInFlight: Promise<string | null> | null = null;
 
@@ -138,6 +140,7 @@ export type AccountProfile = {
  */
 export async function apiRequest(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
   const headers = new Headers(init.headers);
+  for (const [name, value] of Object.entries(clientContextHeaders())) headers.set(name, value);
   const token = getAccessToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
 

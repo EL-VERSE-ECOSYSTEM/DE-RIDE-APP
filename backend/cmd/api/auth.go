@@ -21,6 +21,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/argon2"
 )
@@ -89,7 +90,42 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 		var userID string
 		err = tx.QueryRow(c.UserContext(), `INSERT INTO users(email,password_hash,active_role,roles,display_name,phone_number,language_pref,gps_opt_in,terms_accepted_at,privacy_accepted_at) VALUES($1,$2,$3,ARRAY[$3]::text[],$4,$5,$6,$7,now(),now()) RETURNING id`, body.Email, digest, activeRole, strings.TrimSpace(body.Name), body.PhoneNumber, body.LanguagePref, body.GPSOptIn).Scan(&userID)
 		if err != nil {
-			return c.Status(409).JSON(errJSON("ERR_EMAIL_ALREADY_REGISTERED"))
+			if !isEmailUniqueViolation(err) {
+				if isUniqueViolation(err) {
+					return c.Status(409).JSON(errJSON("ERR_PHONE_ALREADY_REGISTERED"))
+				}
+				return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+			}
+			if rollbackErr := tx.Rollback(c.UserContext()); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+				return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+			}
+
+			var existingUserID string
+			var emailVerified bool
+			if lookupErr := db.QueryRow(c.UserContext(), `SELECT id,email_verified FROM users WHERE email=$1`, body.Email).Scan(&existingUserID, &emailVerified); lookupErr != nil {
+				if errors.Is(lookupErr, pgx.ErrNoRows) {
+					return c.Status(409).JSON(errJSON("ERR_EMAIL_ALREADY_REGISTERED"))
+				}
+				return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
+			}
+			if emailVerified {
+				return c.Status(409).JSON(errJSON("ERR_EMAIL_ALREADY_REGISTERED"))
+			}
+
+			pendingCode, expiryMinutes, refreshErr := replacePendingOTP(c.UserContext(), db, existingUserID)
+			if refreshErr != nil {
+				return c.Status(503).JSON(errJSON("ERR_OTP_CREATE"))
+			}
+			if deliveryErr := sendOTP(body.Email, pendingCode); deliveryErr != nil {
+				releaseFailedOTPRequest(c.UserContext(), db, registrationHash)
+				log.Printf("registration verification email delivery failed: %v", deliveryErr)
+				return c.Status(503).JSON(errJSON("ERR_EMAIL_DELIVERY_FAILED"))
+			}
+			return c.Status(202).JSON(fiber.Map{
+				"status":             "OTP_SENT",
+				"expires_in_seconds": int(expiryMinutes) * 60,
+				"existing_account":   true,
+			})
 		}
 		if requestedRole != activeRole {
 			if _, err = tx.Exec(c.UserContext(), `INSERT INTO role_requests(user_id,requested_role) VALUES($1,$2)`, userID, requestedRole); err != nil {
@@ -113,6 +149,8 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 			return c.Status(500).JSON(errJSON("ERR_DATABASE_QUERY"))
 		}
 		if err = sendOTP(body.Email, code); err != nil {
+			releaseFailedOTPRequest(c.UserContext(), db, registrationHash)
+			log.Printf("registration verification email delivery failed: %v", err)
 			return c.Status(503).JSON(errJSON("ERR_EMAIL_DELIVERY_FAILED"))
 		}
 		return c.Status(202).JSON(fiber.Map{"status": "OTP_SENT", "expires_in_seconds": int(otpExpiryMinutes) * 60})
@@ -195,30 +233,15 @@ func registerAuthRoutes(v1 fiber.Router, db *pgxpool.Pool) {
 		if err != nil {
 			return c.Status(503).JSON(errJSON("ERR_AUTH_UNAVAILABLE"))
 		}
-		code, err := otpCode()
+		code, otpExpiryMinutes, err := replacePendingOTP(c.UserContext(), db, userID)
 		if err != nil {
-			return c.Status(500).JSON(errJSON("ERR_OTP_CREATE"))
+			return c.Status(503).JSON(errJSON("ERR_OTP_CREATE"))
 		}
-		otpExpiryMinutes := envInt32("OTP_EXPIRY_MINUTES", 10)
-		tx, err := db.Begin(c.UserContext())
-		if err != nil {
-			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
+		if err = sendOTP(email, code); err != nil {
+			releaseFailedOTPRequest(c.UserContext(), db, emailHash)
+			log.Printf("verification email delivery failed: %v", err)
+			return c.Status(503).JSON(errJSON("ERR_EMAIL_DELIVERY_FAILED"))
 		}
-		defer tx.Rollback(c.UserContext())
-		if _, err = tx.Exec(c.UserContext(), `UPDATE email_otps SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL`, userID); err != nil {
-			return c.Status(500).JSON(errJSON("ERR_OTP_CREATE"))
-		}
-		if _, err = tx.Exec(c.UserContext(), `INSERT INTO email_otps(user_id,otp_hash,expires_at) VALUES($1,$2,now()+make_interval(mins=>$3))`, userID, otpHash(code), otpExpiryMinutes); err != nil {
-			return c.Status(500).JSON(errJSON("ERR_OTP_CREATE"))
-		}
-		if err = tx.Commit(c.UserContext()); err != nil {
-			return c.Status(503).JSON(errJSON("ERR_DATABASE_UNAVAILABLE"))
-		}
-		go func(to, value string) {
-			if err := sendOTP(to, value); err != nil {
-				log.Printf("verification email delivery failed: %v", err)
-			}
-		}(email, code)
 		return c.Status(202).JSON(fiber.Map{"status": "OTP_RESENT", "expires_in_seconds": int(otpExpiryMinutes) * 60})
 	})
 	v1.Post("/auth/login", func(c *fiber.Ctx) error {
@@ -590,12 +613,52 @@ func verifyPassword(password, encoded string) bool {
 	got := argon2.IDKey([]byte(password), salt, rounds, memory, threads, uint32(len(want)))
 	return hmac.Equal(got, want)
 }
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func isEmailUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_key"
+}
+
+func releaseFailedOTPRequest(ctx context.Context, db *pgxpool.Pool, emailHash string) {
+	if _, err := db.Exec(ctx, `UPDATE auth_registration_attempts SET attempt_count=GREATEST(attempt_count-1,0) WHERE email_hash=$1`, emailHash); err != nil {
+		log.Printf("failed to release undelivered verification-code request: %v", err)
+	}
+}
+
 func otpCode() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%06d", n.Int64()), nil
+}
+
+func replacePendingOTP(ctx context.Context, db *pgxpool.Pool, userID string) (string, int32, error) {
+	code, err := otpCode()
+	if err != nil {
+		return "", 0, fmt.Errorf("generate verification code: %w", err)
+	}
+	expiryMinutes := envInt32("OTP_EXPIRY_MINUTES", 10)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return "", 0, fmt.Errorf("begin verification-code transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `UPDATE email_otps SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL`, userID); err != nil {
+		return "", 0, fmt.Errorf("expire previous verification codes: %w", err)
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO email_otps(user_id,otp_hash,expires_at) VALUES($1,$2,now()+make_interval(mins=>$3))`, userID, otpHash(code), expiryMinutes); err != nil {
+		return "", 0, fmt.Errorf("store verification code: %w", err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return "", 0, fmt.Errorf("commit verification-code transaction: %w", err)
+	}
+	return code, expiryMinutes, nil
 }
 func otpHash(code string) string {
 	mac := hmac.New(sha256.New, []byte(os.Getenv("JWT_ACCESS_SECRET")))
@@ -645,6 +708,11 @@ func sendTransactionalEmail(to, subject, body string) error {
 		return err
 	}
 	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err = conn.SetDeadline(deadline); err != nil {
+			return fmt.Errorf("set SMTP connection deadline: %w", err)
+		}
+	}
 	tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	if err = tlsConn.HandshakeContext(ctx); err != nil {
 		return err

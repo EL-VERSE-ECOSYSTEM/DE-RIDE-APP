@@ -66,7 +66,7 @@ func main() {
 		hub.Broadcast(envelope.Room, envelope.Payload)
 	})
 
-	app.Use(cors.New(cors.Config{AllowOrigins: originList, AllowMethods: "GET,POST,PATCH,PUT,DELETE,OPTIONS", AllowHeaders: "Origin,Content-Type,Accept,Authorization,Idempotency-Key,X-Idempotency-Key", MaxAge: 600}))
+	app.Use(cors.New(cors.Config{AllowOrigins: originList, AllowMethods: "GET,POST,PATCH,PUT,DELETE,OPTIONS", AllowHeaders: "Origin,Content-Type,Accept,Authorization,Idempotency-Key,X-Idempotency-Key,X-Client-Device,X-Client-Viewport,X-Client-Window", MaxAge: 600}))
 	app.Use(func(c *fiber.Ctx) error {
 		c.Set("X-Content-Type-Options", "nosniff")
 		c.Set("Referrer-Policy", "same-origin")

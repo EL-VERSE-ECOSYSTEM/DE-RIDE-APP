@@ -18,6 +18,8 @@ const messages: Record<string, string> = {
   ERR_OTP_ATTEMPTS_EXCEEDED: 'Too many incorrect codes were entered. Request a new code when the resend timer allows it.',
   ERR_LOGIN_RATE_LIMITED: 'Too many sign-in attempts. Please wait a moment and try again.',
   ERR_EMAIL_ALREADY_REGISTERED: 'An account already uses this email. Sign in or use a different email address.',
+  ERR_PHONE_ALREADY_REGISTERED: 'An account already uses this phone number. Sign in or use a different number.',
+  ERR_EMAIL_DELIVERY_FAILED: 'Your registration is saved, but we could not send the verification code. Please retry from the verification screen or contact support if it keeps happening.',
   ERR_EMAIL_VERIFICATION_REQUIRED: 'Verify your email address before continuing with this action.',
   ERR_IDEMPOTENCY_KEY_REQUIRED: 'This request needs a fresh checkout attempt. Please try again.',
   ERR_USER_NOT_FOUND: 'We couldn’t find that account. Check the details and try again.',

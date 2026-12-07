@@ -144,7 +144,7 @@ func TestAmeboAudioFormat(t *testing.T) {
 func TestAmeboVoicePayloadPreservesAudioContentType(t *testing.T) {
 	t.Parallel()
 
-	payload, contentType, err := ameboVoicePayload([]byte("recorded audio"), "voice.webm", "audio/webm", "PCM", "driver")
+	payload, contentType, err := ameboVoicePayload([]byte("recorded audio"), "voice.webm", "audio/webm", "PCM", "driver", "mobile", "compact", "visible")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,5 +183,50 @@ func TestAmeboVoicePayloadPreservesAudioContentType(t *testing.T) {
 	personaBody, err := io.ReadAll(persona)
 	if err != nil || string(personaBody) != "driver" {
 		t.Fatalf("persona field = %q, err=%v, want driver", personaBody, err)
+	}
+	device, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceBody, err := io.ReadAll(device)
+	if err != nil || string(deviceBody) != "mobile" {
+		t.Fatalf("client device field = %q, err=%v, want mobile", deviceBody, err)
+	}
+	viewport, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewportBody, err := io.ReadAll(viewport)
+	if err != nil || string(viewportBody) != "compact" {
+		t.Fatalf("client viewport field = %q, err=%v, want compact", viewportBody, err)
+	}
+	windowState, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	windowStateBody, err := io.ReadAll(windowState)
+	if err != nil || string(windowStateBody) != "visible" {
+		t.Fatalf("client window field = %q, err=%v, want visible", windowStateBody, err)
+	}
+}
+
+func TestClientHint(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		allowed   []string
+		wantValue string
+	}{
+		{name: "accepts normalized value", value: " MOBILE ", allowed: []string{"mobile", "tablet", "desktop"}, wantValue: "mobile"},
+		{name: "rejects arbitrary value", value: "admin", allowed: []string{"mobile", "tablet", "desktop"}, wantValue: "unknown"},
+		{name: "rejects missing value", allowed: []string{"compact", "regular", "wide"}, wantValue: "unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := clientHint(tt.value, tt.allowed...); got != tt.wantValue {
+				t.Fatalf("clientHint() = %q, want %q", got, tt.wantValue)
+			}
+		})
 	}
 }

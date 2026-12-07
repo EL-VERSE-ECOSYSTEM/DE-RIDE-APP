@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { ArrowLeft, ArrowRight, Bike, Building2, BusFront, Check, CheckCircle2, ClipboardList, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, MapPin, Package, Phone, ShieldCheck, TriangleAlert, UserRound } from 'lucide-react';
 import { AuthShell } from '@/components/auth-shell';
 import { useLanguage } from '@/components/language-provider';
-import { ApiError, apiPost, fetchProfile, retryAfterSeconds, saveSession } from '@/lib/api-client';
+import { ApiError, apiPost, fetchProfile, OTP_REQUEST_TIMEOUT_MS, retryAfterSeconds, saveSession } from '@/lib/api-client';
 import { languages, type Language } from '@/lib/translations';
 import { languageNames } from '@/components/language-controls';
 import { destinationForRole } from '@/lib/workspace-nav';
@@ -54,6 +54,7 @@ export default function RoleRegistrationPage() {
   const [error, setError] = useState('');
   const [rateLimitSeconds, setRateLimitSeconds] = useState(0);
   const [notice, setNotice] = useState('');
+  const [showVerificationRecovery, setShowVerificationRecovery] = useState(false);
   const [verified, setVerified] = useState(false);
   const [grantedRole, setGrantedRole] = useState<string | null>(null);
 
@@ -114,7 +115,7 @@ export default function RoleRegistrationPage() {
       if (step === 2) {
         setLanguage(language);
         sessionStorage.setItem('deride_pending_email', email.trim().toLowerCase());
-        const result = await apiPost<{ status: string; expires_in_seconds: number }>('/auth/register', {
+        const result = await apiPost<{ status: string; expires_in_seconds: number; existing_account?: boolean }>('/auth/register', {
           name: name.trim(),
           email: email.trim().toLowerCase(),
           phone_number: normalizePhone(phone),
@@ -124,8 +125,13 @@ export default function RoleRegistrationPage() {
           gps_opt_in: gpsOptIn,
           terms_accepted: terms,
           privacy_accepted: privacy,
-        });
-        setNotice(t('A six-digit code was sent to {email}. It expires in 10 minutes.', { email: email.trim().toLowerCase() }) || `Code sent (${result.expires_in_seconds}s).`);
+        }, {}, OTP_REQUEST_TIMEOUT_MS);
+        setNotice(result.existing_account
+          ? t('A verification code was sent for your unfinished account at {email}.', { email: email.trim().toLowerCase() })
+          : t('A six-digit code was sent to {email}. It expires in {minutes} minutes.', {
+            email: email.trim().toLowerCase(),
+            minutes: Math.ceil(result.expires_in_seconds / 60),
+          }));
         setStep(3);
         return;
       }
@@ -145,6 +151,10 @@ export default function RoleRegistrationPage() {
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : t('We could not finish registration. Try again.'));
       setRateLimitSeconds(retryAfterSeconds(cause));
+      if (step === 2 && cause instanceof ApiError && cause.code === 'ERR_EMAIL_DELIVERY_FAILED') {
+        setStep(3);
+        setShowVerificationRecovery(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -269,6 +279,7 @@ export default function RoleRegistrationPage() {
 
             {notice && step === 3 && <div className="auth-feedback is-success" role="status"><Mail size={18} /><span><small>{notice}</small></span></div>}
             {error && <div className="auth-feedback is-error" role="alert" aria-live="polite"><TriangleAlert size={19} /><span><b>{t('We couldn’t continue')}</b><small>{error}</small></span></div>}
+            {showVerificationRecovery && <p className="auth-switch">{t('Try resending your verification code.')} <Link href={`/auth/verify-otp?email=${encodeURIComponent(email.trim().toLowerCase())}`}>{t('Open verification screen')}</Link></p>}
             {rateLimitSeconds > 0 && <div className="auth-retry-hint" role="status">
               <span>{t('You can request another code in')} <strong>{formatWait(rateLimitSeconds)}</strong>.</span>
               <Link href={`/auth/verify-otp?email=${encodeURIComponent(email.trim().toLowerCase())}`}>{t('Already have a code? Verify email')}</Link>

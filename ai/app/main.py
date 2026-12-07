@@ -1,6 +1,6 @@
 import hmac
 import os
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,10 +28,17 @@ app.add_middleware(
 )
 
 
+class ClientContext(BaseModel):
+    device: Literal["mobile", "tablet", "desktop", "unknown"] = "unknown"
+    viewport: Literal["compact", "regular", "wide", "unknown"] = "unknown"
+    window_state: Literal["visible", "hidden", "unknown"] = "unknown"
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     language: str = Field(default="PCM", pattern="^(EN|YO|HA|IG|PCM)$")
     persona: str = Field(default="passenger", pattern="^(passenger|driver|biker|dispatch_rider|operator)$")
+    client_context: ClientContext = Field(default_factory=ClientContext)
 
 
 class TriviaRequest(BaseModel):
@@ -57,7 +64,16 @@ async def chat(body: ChatRequest, x_internal_secret: str | None = Header(default
     require_internal_key(x_internal_secret)
     if not is_safe(body.message):
         raise HTTPException(status_code=422, detail="prompt is not allowed")
-    reply = await generate(system_prompt(body.language, body.persona), body.message)
+    reply = await generate(
+        system_prompt(
+            body.language,
+            body.persona,
+            body.client_context.device,
+            body.client_context.viewport,
+            body.client_context.window_state,
+        ),
+        body.message,
+    )
     return {"reply": reply, "token_cost": 1}
 
 
@@ -75,6 +91,9 @@ async def voice(
     x_internal_secret: Annotated[str | None, Header()] = None,
     language: str = "PCM",
     persona: str = "passenger",
+    client_device: Literal["mobile", "tablet", "desktop", "unknown"] = "unknown",
+    client_viewport: Literal["compact", "regular", "wide", "unknown"] = "unknown",
+    client_window_state: Literal["visible", "hidden", "unknown"] = "unknown",
 ):
     require_internal_key(x_internal_secret)
     if language not in {"EN", "PCM", "YO", "HA", "IG"}:
@@ -105,5 +124,5 @@ async def voice(
         raise HTTPException(status_code=422, detail="no speech detected")
     if not is_safe(transcript):
         raise HTTPException(status_code=422, detail="transcribed prompt is not allowed")
-    reply = await generate(system_prompt(language, persona), transcript)
+    reply = await generate(system_prompt(language, persona, client_device, client_viewport, client_window_state), transcript)
     return {"transcription": transcript, "reply": reply, "token_cost": 2}
