@@ -21,6 +21,12 @@ export class ApiError extends Error {
   }
 }
 
+export function retryAfterSeconds(error: unknown): number {
+  if (!(error instanceof ApiError)) return 0;
+  const seconds = Number(error.data?.retry_after_seconds);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 0;
+}
+
 function storage(): Storage | null {
   return typeof window === 'undefined' ? null : window.sessionStorage;
 }

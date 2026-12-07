@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, LoaderCircle, LockKeyhole, Mail, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { AuthShell } from '@/components/auth-shell';
 import { useLanguage } from '@/components/language-provider';
-import { ApiError, apiPost, fetchProfile, saveSession } from '@/lib/api-client';
+import { ApiError, apiPost, fetchProfile, retryAfterSeconds, saveSession } from '@/lib/api-client';
 import { languages, type Language } from '@/lib/translations';
 
 type TokenResponse = { access_token: string; refresh_token: string; active_role: string };
@@ -28,6 +28,7 @@ export default function VerifyOtpPage() {
   const [resendIn, setResendIn] = useState(0);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [rateLimitSeconds, setRateLimitSeconds] = useState(0);
 
   useEffect(() => {
     const fromQuery = new URLSearchParams(window.location.search).get('email');
@@ -40,17 +41,33 @@ export default function VerifyOtpPage() {
     return () => window.clearInterval(timer);
   }, [resendIn]);
 
+  useEffect(() => {
+    if (rateLimitSeconds <= 0) return;
+    const timer = window.setInterval(() => setRateLimitSeconds((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearInterval(timer);
+  }, [rateLimitSeconds]);
+
+  function formatWait(seconds: number): string {
+    const minutes = Math.floor(seconds / 60);
+    const remaining = seconds % 60;
+    return minutes ? `${minutes}m ${remaining}s` : `${remaining}s`;
+  }
+
   async function resend() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError(t('Enter a valid email')); return; }
     setResending(true);
     setError('');
     setNotice('');
+    setRateLimitSeconds(0);
     try {
       await apiPost('/auth/verify-otp/resend', { email: email.trim().toLowerCase() });
       setNotice(t('A new code is on its way if this account still needs verification.'));
       setResendIn(60);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : t('We could not send a new code. Try again.'));
+      const retryAfter = retryAfterSeconds(cause);
+      setRateLimitSeconds(retryAfter);
+      if (retryAfter) setResendIn(retryAfter);
     } finally {
       setResending(false);
     }
@@ -107,6 +124,7 @@ export default function VerifyOtpPage() {
           <input className="auth-otp" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" autoComplete="one-time-code" />
         </label>
         {error && <div className="auth-feedback is-error" role="alert" aria-live="polite"><TriangleAlert size={19} /><span><b>{t('We couldn’t continue')}</b><small>{error}</small></span></div>}
+        {rateLimitSeconds > 0 && <p className="auth-retry-hint" role="status">{t('You can request another code in')} <strong>{formatWait(rateLimitSeconds)}</strong>. If you already have a code, enter it above.</p>}
         {notice && <div className="auth-feedback is-success" role="status" aria-live="polite"><ShieldCheck size={19} /><span><b>{t('Code resent')}</b><small>{notice}</small></span></div>}
         <button className="auth-button auth-button--primary" disabled={busy} type="submit">
           {busy ? <LoaderCircle size={16} className="auth-spin" /> : <ArrowRight size={16} />}

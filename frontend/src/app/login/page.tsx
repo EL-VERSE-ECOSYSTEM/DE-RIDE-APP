@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Bike, Building2, ClipboardList, Eye, EyeOff, LoaderCircle, LockKeyhole, Package, ShieldCheck, TriangleAlert, UserRound, BusFront } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole, ShieldCheck, TriangleAlert, UserRound } from 'lucide-react';
 import { AuthShell } from '@/components/auth-shell';
 import { useLanguage } from '@/components/language-provider';
 import { ApiError, apiPost, fetchProfile, saveSession } from '@/lib/api-client';
@@ -10,15 +10,6 @@ import { languages, type Language } from '@/lib/translations';
 import { destinationForRole } from '@/lib/workspace-nav';
 
 type LoginResponse = { access_token: string; refresh_token: string; active_role: string };
-
-const roleLinks = [
-  { path: 'passenger', label: 'Passenger', icon: UserRound },
-  { path: 'driver', label: 'Bus driver', icon: BusFront },
-  { path: 'biker', label: 'Biker', icon: Bike },
-  { path: 'dispatch-rider', label: 'Dispatch rider', icon: Package },
-  { path: 'dispatcher', label: 'Dispatcher', icon: ClipboardList },
-  { path: 'park-operator', label: 'Park operator', icon: Building2 },
-] as const;
 
 export default function LoginPage() {
   const { t, setLanguage } = useLanguage();
@@ -132,21 +123,7 @@ export default function LoginPage() {
         </div>
       )}
 
-      <section className="auth-roles" aria-labelledby="auth-roles-title">
-        <h3 id="auth-roles-title">{t('Join DE RIDE')}</h3>
-        <p>{t('Choose the registration that matches how you travel or work.')}</p>
-        <div className="auth-role-grid">
-          {roleLinks.map(({ path, label, icon: Icon }) => (
-            <Link key={path} href={`/auth/register/${path}`}>
-              <Icon size={16} aria-hidden="true" />
-              <span>{t(label)}</span>
-              <ArrowRight size={14} aria-hidden="true" />
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      <p className="auth-switch">{t('Already registered?')} <Link href="/auth/register">{t('New here? Create your account')}</Link></p>
+      <p className="auth-switch">{t('New to DE RIDE?')} <Link href="/auth/register">{t('Choose a registration')}</Link></p>
     </AuthShell>
   );
 }

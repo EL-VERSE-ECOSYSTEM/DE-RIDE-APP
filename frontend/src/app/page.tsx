@@ -70,6 +70,25 @@ export default function Home() {
     return () => window.removeEventListener('beforeinstallprompt', onInstall);
   }, [loadLandingData]);
 
+  useEffect(() => {
+    const sections = document.querySelectorAll<HTMLElement>('.landing > section, .landing > footer');
+    const landing = document.querySelector<HTMLElement>('.landing');
+    if (landing) landing.dataset.motion = 'ready';
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window)) {
+      sections.forEach((section) => section.dataset.entered = 'true');
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        (entry.target as HTMLElement).dataset.entered = 'true';
+        observer.unobserve(entry.target);
+      });
+    }, { threshold: 0.12 });
+    sections.forEach((section) => observer.observe(section));
+    return () => observer.disconnect();
+  }, []);
+
   const parkNames = useMemo(() => [...new Set(parks.map(p => p.name ?? p.park_name ?? '').filter(Boolean))], [parks]);
   async function install() {
     const prompt = installEvent as (Event & { prompt?: () => Promise<void> }) | null;
@@ -103,7 +122,7 @@ export default function Home() {
 
     <section className="safety-banner"><div className="safety-symbol"><ShieldCheck size={27}/></div><div className="safety-copy"><div className="eyebrow">SAFETY IS BUILT INTO EVERY TRIP</div><h2>Travel with confidence. Stay in control.</h2><p>Verified drivers and vehicles · Private co-passenger details · Trip chat deletes 6 minutes after arrival · Real-time SOS support from DE RIDE Admin.</p></div><div className="safety-points"><span><Check/> Cloudinary-verified credentials</span><span><Check/> Ephemeral 6-minute chat</span><span><Check/> Live admin SOS mediation</span></div></section>
 
-    <footer className="landing-footer"><div className="footer-main"><div className="footer-about"><Link href="/" className="landing-brand"><span className="brand-emblem"><Image src="/icons/1794927085562.jpg" alt="" width={38} height={38}/></span><span className="wordmark"><b>DE</b> <i>RIDE</i><small>MOVE WITH CONFIDENCE</small></span></Link><p>Better journeys for the people and businesses moving Nigeria forward.</p><a href="mailto:elversetechnologies@gmail.com">elversetechnologies@gmail.com</a></div><div><b>Explore</b><a href="#live-parks">Live parks</a><a href="#how-it-works">How it works</a><a href="#pricing">Plans &amp; rewards</a><a href="#amebo">Amebo AI</a></div><div><b>Popular states</b><div className="state-links">{['Ogun','Lagos','Abuja FCT','Rivers','Kano','Oyo','Enugu','Kaduna','Delta','Edo','Anambra','Kwara'].map(s=><a key={s} href="#live-parks">{s}</a>)}</div></div><div><b>Support &amp; policies</b><a href="mailto:elversetechnologies@gmail.com">Contact support</a><Link href="/terms">Terms of service</Link><Link href="/privacy">Privacy policy</Link><Link href="/cookies">Cookie choices</Link><Link href="/refund-policy">Refund policy</Link><button className="install-button" onClick={install} disabled={!installEvent}><Smartphone size={17}/> Install DE RIDE App (PWA)</button></div><div><b>Register for a role</b><Link href="/register/passenger">Passenger</Link><Link href="/register/driver">Bus driver</Link><Link href="/register/biker">Biker</Link><Link href="/register/dispatcher">Dispatcher</Link><Link href="/register/park-operator">Park operator</Link></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} DE RIDE · Made for Nigeria</span><span>36 states + FCT <i/> Lagos &amp; Ogun launch hubs</span></div></footer>
+    <footer className="landing-footer"><div className="footer-main"><div className="footer-about"><Link href="/" className="landing-brand"><span className="brand-emblem"><Image src="/icons/1794927085562.jpg" alt="" width={38} height={38}/></span><span className="wordmark"><b>DE</b> <i>RIDE</i><small>MOVE WITH CONFIDENCE</small></span></Link><p>Better journeys for the people and businesses moving Nigeria forward.</p><a href="mailto:elversetechnologies@gmail.com">elversetechnologies@gmail.com</a></div><div><b>Explore</b><a href="#live-parks">Live parks</a><a href="#how-it-works">How it works</a><a href="#pricing">Plans &amp; rewards</a><a href="#amebo">Amebo AI</a></div><div><b>Popular states</b><div className="state-links">{['Ogun','Lagos','Abuja FCT','Rivers','Kano','Oyo','Enugu','Kaduna','Delta','Edo','Anambra','Kwara'].map(s=><a key={s} href="#live-parks">{s}</a>)}</div></div><div><b>Support &amp; policies</b><a href="mailto:elversetechnologies@gmail.com">Contact support</a><Link href="/terms">Terms of service</Link><Link href="/privacy">Privacy policy</Link><Link href="/cookies">Cookie choices</Link><Link href="/refund-policy">Refund policy</Link><button className="install-button" onClick={install} disabled={!installEvent}><Smartphone size={17}/> Install DE RIDE App (PWA)</button></div><div><b>Register for a role</b><Link href="/auth/register/passenger">Passenger</Link><Link href="/auth/register/driver">Driver</Link><Link href="/auth/register/dispatch-rider">Dispatch rider</Link><Link href="/auth/register/biker">Biker</Link><Link href="/auth/register/dispatcher">Dispatcher</Link><Link href="/auth/register/park-operator">Park operator</Link></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} DE RIDE · Made for Nigeria</span><span>36 states + FCT <i/> Lagos &amp; Ogun launch hubs</span></div></footer>
   </main>;
 }
 

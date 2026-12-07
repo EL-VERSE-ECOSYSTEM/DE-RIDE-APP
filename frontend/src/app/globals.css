@@ -981,3 +981,13 @@ html[data-theme="light"] .route-guard small{color:#63777d}
 @media(prefers-reduced-motion:reduce){
   .landing .brand-emblem img{animation:none}
 }
+.landing[data-motion="ready"]>section:not([data-entered="true"]),
+.landing[data-motion="ready"]>footer:not([data-entered="true"]){opacity:0;transform:translateY(14px)}
+.landing>section,
+.landing>footer{transition:opacity 460ms ease,transform 460ms ease}
+.auth-retry-hint{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:12px 0;padding:11px 13px;border:1px solid #536449;border-radius:9px;background:#30382c;color:#d7e4c4;font-size:11px;line-height:1.55}
+.auth-retry-hint strong{font-variant-numeric:tabular-nums;color:#f0f3dd}
+.auth-retry-hint a{color:#9fe8e2;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+@media(prefers-reduced-motion:reduce){
+  .landing>section,.landing>footer{opacity:1!important;transform:none!important;transition:none}
+}
