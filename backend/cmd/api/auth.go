@@ -5,21 +5,17 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log"
 	"math/big"
-	"mime"
-	"mime/multipart"
-	"mime/quotedprintable"
-	"net"
+	"net/http"
 	"net/mail"
-	"net/smtp"
-	"net/textproto"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -707,63 +703,9 @@ func sendTransactionalEmail(to, subject, body string) error {
 }
 
 func sendTransactionalEmailHTML(to, subject, plainBody, content, preheader string) error {
-	host := os.Getenv("SMTP_HOST")
-	user := os.Getenv("SMTP_USER")
-	pass := os.Getenv("SMTP_PASS")
-	port := os.Getenv("SMTP_PORT")
-	if host == "" || user == "" || pass == "" {
-		return fmt.Errorf("SMTP credentials are not configured")
-	}
-	if port == "" {
-		port = "465"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	d := net.Dialer{Timeout: 10 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		if err = conn.SetDeadline(deadline); err != nil {
-			return fmt.Errorf("set SMTP connection deadline: %w", err)
-		}
-	}
-	tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-	if err = tlsConn.HandshakeContext(ctx); err != nil {
-		return err
-	}
-	client, err := smtp.NewClient(tlsConn, host)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	auth := smtp.PlainAuth("", user, pass, host)
-	if err = client.Auth(auth); err != nil {
-		return err
-	}
 	toAddress, err := mail.ParseAddress(to)
 	if err != nil {
 		return fmt.Errorf("invalid email recipient: %w", err)
-	}
-	fromEmail := os.Getenv("SMTP_FROM_EMAIL")
-	if fromEmail == "" {
-		fromEmail = user
-	}
-	fromAddress, err := mail.ParseAddress(fromEmail)
-	if err != nil || fromAddress.Address != fromEmail {
-		return fmt.Errorf("SMTP_FROM_EMAIL must be a valid email address")
-	}
-	if err = client.Mail(fromAddress.Address); err != nil {
-		return err
-	}
-	if err = client.Rcpt(toAddress.Address); err != nil {
-		return err
-	}
-	writer, err := client.Data()
-	if err != nil {
-		return err
 	}
 	fromName := os.Getenv("SMTP_FROM_NAME")
 	if fromName == "" {
@@ -774,57 +716,55 @@ func sendTransactionalEmailHTML(to, subject, plainBody, content, preheader strin
 	if strings.HasPrefix(frontend, "https://") {
 		logoURL = frontend + "/icons/deride.svg"
 	}
-	message, err := buildBrandedEmail(fromName, fromAddress.Address, toAddress.Address, subject, plainBody, content, preheader, logoURL)
-	if err != nil {
-		return err
-	}
-	if _, err = io.WriteString(writer, message); err != nil {
-		return err
-	}
-	return writer.Close()
+	htmlBody := brandedEmailHTML(fromName, content, preheader, logoURL)
+	return sendEmailWithNodemailer(frontend, toAddress.Address, subject, plainBody, htmlBody)
 }
 
-func buildBrandedEmail(fromName, fromEmail, to, subject, plainBody, content, preheader, logoURL string) (string, error) {
-	boundaryWriter := multipart.NewWriter(io.Discard)
-	boundary := boundaryWriter.Boundary()
-	var body strings.Builder
-	parts := multipart.NewWriter(&body)
-	if err := parts.SetBoundary(boundary); err != nil {
-		return "", err
+func sendEmailWithNodemailer(frontend, to, subject, plainBody, htmlBody string) error {
+	secret := strings.TrimSpace(os.Getenv("INTERNAL_EMAIL_SHARED_SECRET"))
+	if len(secret) < 32 {
+		return fmt.Errorf("internal Nodemailer authentication is not configured")
 	}
-	plainHeader := textproto.MIMEHeader{}
-	plainHeader.Set("Content-Type", "text/plain; charset=UTF-8")
-	plainHeader.Set("Content-Transfer-Encoding", "quoted-printable")
-	plainPart, err := parts.CreatePart(plainHeader)
+	if frontend == "" {
+		return fmt.Errorf("PUBLIC_FRONTEND_URL is not configured for Nodemailer delivery")
+	}
+	frontendURL, err := url.Parse(frontend)
+	if err != nil || frontendURL.Hostname() == "" || frontendURL.User != nil || frontendURL.RawQuery != "" || frontendURL.Fragment != "" || frontendURL.Path != "" {
+		return fmt.Errorf("PUBLIC_FRONTEND_URL must be a frontend origin")
+	}
+	localHTTP := frontendURL.Scheme == "http" && (frontendURL.Hostname() == "localhost" || frontendURL.Hostname() == "127.0.0.1")
+	if frontendURL.Scheme != "https" && !localHTTP {
+		return fmt.Errorf("PUBLIC_FRONTEND_URL must use HTTPS")
+	}
+	payload := struct {
+		To      string `json:"to"`
+		Subject string `json:"subject"`
+		Text    string `json:"text"`
+		HTML    string `json:"html"`
+	}{To: to, Subject: subject, Text: plainBody, HTML: htmlBody}
+	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("encode email request: %w", err)
 	}
-	plainEncoder := quotedprintable.NewWriter(plainPart)
-	if _, err = io.WriteString(plainEncoder, plainBody+"\r\n"); err != nil {
-		return "", err
-	}
-	if err = plainEncoder.Close(); err != nil {
-		return "", err
-	}
-	htmlHeader := textproto.MIMEHeader{}
-	htmlHeader.Set("Content-Type", "text/html; charset=UTF-8")
-	htmlHeader.Set("Content-Transfer-Encoding", "quoted-printable")
-	htmlPart, err := parts.CreatePart(htmlHeader)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	endpoint := frontendURL.ResolveReference(&url.URL{Path: "/api/internal/email"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(string(encoded)))
 	if err != nil {
-		return "", err
+		return fmt.Errorf("create email API request: %w", err)
 	}
-	htmlEncoder := quotedprintable.NewWriter(htmlPart)
-	if _, err = io.WriteString(htmlEncoder, brandedEmailHTML(fromName, content, preheader, logoURL)); err != nil {
-		return "", err
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("Nodemailer service request failed: %w", err)
 	}
-	if err = htmlEncoder.Close(); err != nil {
-		return "", err
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		providerError, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+		return fmt.Errorf("Nodemailer service returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(providerError)))
 	}
-	if err = parts.Close(); err != nil {
-		return "", err
-	}
-	from := (&mail.Address{Name: fromName, Address: fromEmail}).String()
-	return fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=%q\r\n\r\n%s", from, to, mime.QEncoding.Encode("UTF-8", subject), boundary, body.String()), nil
+	return nil
 }
 
 func brandedEmailHTML(fromName, content, preheader, logoURL string) string {

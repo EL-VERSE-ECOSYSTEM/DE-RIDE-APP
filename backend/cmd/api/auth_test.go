@@ -37,13 +37,10 @@ func TestIsEmailUniqueViolation(t *testing.T) {
 	}
 }
 
-func TestSendTransactionalEmailRequiresSMTPConfiguration(t *testing.T) {
-	t.Setenv("SMTP_HOST", "")
-	t.Setenv("SMTP_USER", "")
-	t.Setenv("SMTP_PASS", "")
-	t.Setenv("SMTP_PORT", "")
+func TestSendTransactionalEmailRequiresNodemailerConfiguration(t *testing.T) {
+	t.Setenv("INTERNAL_EMAIL_SHARED_SECRET", "")
 
 	if err := sendTransactionalEmail("rider@example.com", "DE RIDE", "verification"); err == nil {
-		t.Fatal("sendTransactionalEmail() succeeded without SMTP configuration")
+		t.Fatal("sendTransactionalEmail() succeeded without Nodemailer configuration")
 	}
 }
