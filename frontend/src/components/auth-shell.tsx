@@ -56,6 +56,10 @@ export function AuthShell({ eyebrow, title, description, points, backLabel, card
             <p>{cardDescription}</p>
           </header>
           <div className="auth-shell__mobile-controls">
+            <Link href="/" className="auth-shell__mobile-brand" aria-label={t('DE RIDE home')}>
+              <Image src="/icons/deride.svg" alt="" width={36} height={36} priority />
+              <span><b>DE <i>RIDE</i></b><small>{t('MOVE WITH CONFIDENCE')}</small></span>
+            </Link>
             <LanguageControls showConnection />
           </div>
           {children}

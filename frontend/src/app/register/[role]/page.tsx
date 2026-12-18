@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, ArrowRight, Bike, Building2, BusFront, Check, CheckCircle2, ClipboardList, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, MapPin, Package, Phone, ShieldCheck, TriangleAlert, UserRound } from 'lucide-react';
 import { AuthShell } from '@/components/auth-shell';
@@ -75,6 +76,10 @@ export default function RoleRegistrationPage() {
       <main className="auth-shell">
         <section className="auth-shell__panel">
           <div className="auth-shell__card">
+            <Link href="/" className="auth-shell__brand auth-shell__fallback-brand" aria-label={t('DE RIDE home')}>
+              <Image src="/icons/deride.svg" alt="" width={44} height={44} priority />
+              <span><b>DE <i>RIDE</i></b><small>{t('MOVE WITH CONFIDENCE')}</small></span>
+            </Link>
             <h1>{t('Choose a registration')}</h1>
             <p>{t('This account type is unavailable. Select a role to continue.')}</p>
             <Link className="auth-button auth-button--primary" href="/auth/register">{t('Choose a registration')} <ArrowRight size={16} /></Link>

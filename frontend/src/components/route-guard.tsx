@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
 import { AccountProfile, ApiError, apiGet, getAccessToken, hasSession } from '@/lib/api-client';
 import { destinationForRole } from '@/lib/workspace-nav';
@@ -163,7 +164,7 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
   if (!ready) {
     return (
       <main className="route-guard" role="status" aria-live="polite">
-        <span className="route-guard__brand" aria-hidden="true">DR</span>
+        <span className="route-guard__brand" aria-hidden="true"><Image src="/icons/deride.svg" alt="" width={42} height={42} unoptimized /></span>
         <span className="route-guard__spinner" aria-hidden="true" />
         <b>{t('Checking connection')}</b>
         <small>{t('Protected, rotating sessions')}</small>
