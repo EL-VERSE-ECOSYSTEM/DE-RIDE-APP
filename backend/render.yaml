@@ -23,6 +23,12 @@ services:
         sync: false
       - key: REALTIME_NOTIFY_CHANNEL
         value: deride_realtime
+      # Gmail implicit TLS SMTP. SMTP_USER and SMTP_PASS must be an address
+      # and Google app password for that mailbox.
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "465"
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS

@@ -9,11 +9,17 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"log"
 	"math/big"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strings"
 	"time"
@@ -690,6 +696,17 @@ func normalizeNigerianPhone(value string) string {
 }
 
 func sendTransactionalEmail(to, subject, body string) error {
+	paragraphs := strings.Split(body, "\n\n")
+	var content strings.Builder
+	for _, paragraph := range paragraphs {
+		content.WriteString(`<p style="margin:0 0 16px;color:#d6e2e5;font-size:15px;line-height:1.75">`)
+		content.WriteString(strings.ReplaceAll(html.EscapeString(paragraph), "\n", "<br>"))
+		content.WriteString("</p>")
+	}
+	return sendTransactionalEmailHTML(to, subject, body, content.String(), "Your DE RIDE account")
+}
+
+func sendTransactionalEmailHTML(to, subject, plainBody, content, preheader string) error {
 	host := os.Getenv("SMTP_HOST")
 	user := os.Getenv("SMTP_USER")
 	pass := os.Getenv("SMTP_PASS")
@@ -726,10 +743,22 @@ func sendTransactionalEmail(to, subject, body string) error {
 	if err = client.Auth(auth); err != nil {
 		return err
 	}
-	if err = client.Mail(user); err != nil {
+	toAddress, err := mail.ParseAddress(to)
+	if err != nil {
+		return fmt.Errorf("invalid email recipient: %w", err)
+	}
+	fromEmail := os.Getenv("SMTP_FROM_EMAIL")
+	if fromEmail == "" {
+		fromEmail = user
+	}
+	fromAddress, err := mail.ParseAddress(fromEmail)
+	if err != nil || fromAddress.Address != fromEmail {
+		return fmt.Errorf("SMTP_FROM_EMAIL must be a valid email address")
+	}
+	if err = client.Mail(fromAddress.Address); err != nil {
 		return err
 	}
-	if err = client.Rcpt(to); err != nil {
+	if err = client.Rcpt(toAddress.Address); err != nil {
 		return err
 	}
 	writer, err := client.Data()
@@ -740,21 +769,77 @@ func sendTransactionalEmail(to, subject, body string) error {
 	if fromName == "" {
 		fromName = "DE RIDE"
 	}
-	fromEmail := os.Getenv("SMTP_FROM_EMAIL")
-	if fromEmail == "" {
-		fromEmail = user
+	frontend := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_FRONTEND_URL")), "/")
+	logoURL := ""
+	if strings.HasPrefix(frontend, "https://") {
+		logoURL = frontend + "/icons/deride.svg"
 	}
-	// Subjects are server-controlled constants, never user input.
-	message := fmt.Sprintf("From: %s <%s>\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", fromName, fromEmail, to, subject, body)
-	if _, err = writer.Write([]byte(message)); err != nil {
+	message, err := buildBrandedEmail(fromName, fromAddress.Address, toAddress.Address, subject, plainBody, content, preheader, logoURL)
+	if err != nil {
+		return err
+	}
+	if _, err = io.WriteString(writer, message); err != nil {
 		return err
 	}
 	return writer.Close()
 }
 
+func buildBrandedEmail(fromName, fromEmail, to, subject, plainBody, content, preheader, logoURL string) (string, error) {
+	boundaryWriter := multipart.NewWriter(io.Discard)
+	boundary := boundaryWriter.Boundary()
+	var body strings.Builder
+	parts := multipart.NewWriter(&body)
+	if err := parts.SetBoundary(boundary); err != nil {
+		return "", err
+	}
+	plainHeader := textproto.MIMEHeader{}
+	plainHeader.Set("Content-Type", "text/plain; charset=UTF-8")
+	plainHeader.Set("Content-Transfer-Encoding", "quoted-printable")
+	plainPart, err := parts.CreatePart(plainHeader)
+	if err != nil {
+		return "", err
+	}
+	plainEncoder := quotedprintable.NewWriter(plainPart)
+	if _, err = io.WriteString(plainEncoder, plainBody+"\r\n"); err != nil {
+		return "", err
+	}
+	if err = plainEncoder.Close(); err != nil {
+		return "", err
+	}
+	htmlHeader := textproto.MIMEHeader{}
+	htmlHeader.Set("Content-Type", "text/html; charset=UTF-8")
+	htmlHeader.Set("Content-Transfer-Encoding", "quoted-printable")
+	htmlPart, err := parts.CreatePart(htmlHeader)
+	if err != nil {
+		return "", err
+	}
+	htmlEncoder := quotedprintable.NewWriter(htmlPart)
+	if _, err = io.WriteString(htmlEncoder, brandedEmailHTML(fromName, content, preheader, logoURL)); err != nil {
+		return "", err
+	}
+	if err = htmlEncoder.Close(); err != nil {
+		return "", err
+	}
+	if err = parts.Close(); err != nil {
+		return "", err
+	}
+	from := (&mail.Address{Name: fromName, Address: fromEmail}).String()
+	return fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=%q\r\n\r\n%s", from, to, mime.QEncoding.Encode("UTF-8", subject), boundary, body.String()), nil
+}
+
+func brandedEmailHTML(fromName, content, preheader, logoURL string) string {
+	logo := `<span style="display:inline-block;width:42px;height:42px;line-height:42px;border-radius:13px;background:#183f43;color:#7ee0ce;text-align:center;font-size:17px;font-weight:900;letter-spacing:-2px">DR</span>`
+	if logoURL != "" {
+		logo = fmt.Sprintf(`<img src="%s" width="46" height="46" alt="DE RIDE logo" style="display:block;width:46px;height:46px;border:0;border-radius:13px">`, html.EscapeString(logoURL))
+	}
+	return fmt.Sprintf(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"></head><body style="margin:0;padding:0;background:#10191d;font-family:Arial,Helvetica,sans-serif;color:#f4f8f8"><div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">%s</div><table role="presentation" width="100%%" cellspacing="0" cellpadding="0" border="0" style="background:#10191d"><tr><td align="center" style="padding:34px 14px"><table role="presentation" width="100%%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background:#172328;border:1px solid #2a3d42;border-radius:20px;overflow:hidden"><tr><td style="padding:25px 30px 22px;border-bottom:1px solid #2b3c41"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td style="vertical-align:middle;padding-right:12px">%s</td><td style="vertical-align:middle"><div style="font-size:17px;line-height:1;font-weight:900;letter-spacing:.06em;color:#f3f8f8">DE <span style="color:#49c2bb">RIDE</span></div><div style="margin-top:6px;font-size:9px;letter-spacing:.2em;color:#91a8ad">MOVE WITH CONFIDENCE</div></td></tr></table></td></tr><tr><td style="padding:34px 30px 12px"><div style="display:inline-block;padding:7px 11px;border-radius:20px;background:#163a38;color:#75d8bf;font-size:10px;font-weight:700;letter-spacing:.13em">&#128663; &nbsp; YOUR JOURNEY, CONNECTED</div><div style="height:18px;line-height:18px;color:#42b9b2;font-size:13px;letter-spacing:5px">&#9679; &#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472; &#9679;</div>%s</td></tr><tr><td style="padding:10px 30px 28px"><div style="border-top:1px solid #2b3c41;padding-top:17px;color:#91a5aa;font-size:12px;line-height:1.7">Need a hand? <a href="mailto:elversetechnologies@gmail.com" style="color:#75d8cf;text-decoration:none">Contact DE RIDE support</a>.<br>Travel easy. We have your back. <span style="color:#f27b81">&#10084;</span></div></td></tr><tr><td style="padding:15px 30px;background:#121c20;color:#71868b;font-size:10px;line-height:1.6">This message was sent by %s for your account security. Please do not reply with passwords or verification codes.</td></tr></table><div style="padding:17px;color:#63777c;font-size:10px;letter-spacing:.08em">&#128205; BUILT FOR THE WAY YOU MOVE &nbsp; &#8226; &nbsp; DE RIDE</div></td></tr></table></body></html>`, html.EscapeString(preheader), logo, content, html.EscapeString(fromName))
+}
+
 func sendOTP(to, code string) error {
-	body := fmt.Sprintf("Your verification code is %s. It expires in %d minutes. If you did not request it, ignore this email.", code, envInt32("OTP_EXPIRY_MINUTES", 10))
-	return sendTransactionalEmail(to, "Your DE RIDE verification code", body)
+	minutes := envInt32("OTP_EXPIRY_MINUTES", 10)
+	body := fmt.Sprintf("Your DE RIDE verification code is %s. It expires in %d minutes. If you did not request it, ignore this email.", code, minutes)
+	content := fmt.Sprintf(`<h1 style="margin:0 0 10px;color:#f5f8f8;font-size:28px;line-height:1.2;letter-spacing:-.04em">One quick stop before you go</h1><p style="margin:0 0 22px;color:#a8b9bd;font-size:15px;line-height:1.7">Use this one-time code to verify your email and get moving with DE RIDE.</p><div style="padding:22px 16px;border:1px solid #315154;border-radius:15px;background:#122326;text-align:center"><div style="font-size:10px;font-weight:700;letter-spacing:.18em;color:#74d7c9">YOUR 6-DIGIT VERIFICATION CODE</div><div style="padding-top:12px;color:#f5f8f8;font-size:38px;font-weight:800;letter-spacing:.25em">%s</div></div><p style="margin:18px 0 0;color:#9aadb1;font-size:13px;line-height:1.7">&#9201; This code expires in <strong style="color:#f4ca87">%d minutes</strong>. For your safety, never share it with anyone.</p><div style="margin-top:22px;padding:13px 15px;border-left:3px solid #f17881;background:#211f25;color:#c4b7ba;font-size:12px;line-height:1.6">&#128737; If you did not start this trip, you can ignore this email. Your account stays protected.</div>`, html.EscapeString(code), minutes)
+	return sendTransactionalEmailHTML(to, "Your DE RIDE verification code", body, content, "Your DE RIDE code is ready. Verify your email and get moving.")
 }
 
 func passwordResetToken() (string, error) {
@@ -773,5 +858,6 @@ func passwordResetTokenHash(token string) string {
 func sendPasswordResetEmail(to, resetURL string, expiresAt time.Time) error {
 	wat := expiresAt.In(time.FixedZone("WAT", 60*60)).Format("2 Jan 2006 15:04")
 	body := fmt.Sprintf("We received a request to reset the DE RIDE password for this email address.\n\nOpen this link to choose a new password:\n%s\n\nThe link expires at %s (WAT) and can be used once. If you did not request a reset, ignore this email; your password has not changed. Never share this link with anyone.", resetURL, wat)
-	return sendTransactionalEmail(to, "Reset your DE RIDE password", body)
+	content := fmt.Sprintf(`<h1 style="margin:0 0 10px;color:#f5f8f8;font-size:28px;line-height:1.2;letter-spacing:-.04em">Let’s get you back on the road</h1><p style="margin:0 0 22px;color:#a8b9bd;font-size:15px;line-height:1.7">We received a request to reset your DE RIDE password. Use the secure link below to choose a new one.</p><p style="margin:0 0 22px"><a href="%s" style="display:inline-block;padding:15px 23px;border-radius:9px;background:#53c8bd;color:#102023;text-decoration:none;font-size:14px;font-weight:800">&#128741; &nbsp; Reset my password</a></p><div style="padding:14px 16px;border-radius:10px;background:#122326;color:#afc0c3;font-size:13px;line-height:1.7">&#9201; Link expires <strong style="color:#f4ca87">%s WAT</strong> and works once. If the button does not work, copy this link into your browser:<br><a href="%s" style="color:#75d8cf;word-break:break-all">%s</a></div><p style="margin:20px 0 0;color:#9aadb1;font-size:13px;line-height:1.7">If you did not request a password reset, ignore this email. Your password has not changed.</p>`, html.EscapeString(resetURL), html.EscapeString(wat), html.EscapeString(resetURL), html.EscapeString(resetURL))
+	return sendTransactionalEmailHTML(to, "Reset your DE RIDE password", body, content, "A secure password reset link for your DE RIDE account.")
 }
